@@ -26,3 +26,17 @@ class IPsecPolicyViewSet(NetBoxModelViewSet):
     queryset = models.IPsecPolicy.objects.prefetch_related('tags')
     serializer_class = serializers.IPsecPolicySerializer
     filterset_class = filtersets.IPsecPolicyFilterSet
+
+
+class ComplianceBaselineViewSet(NetBoxModelViewSet):
+    queryset = models.ComplianceBaseline.objects.prefetch_related('tags')
+    serializer_class = serializers.ComplianceBaselineSerializer
+    filterset_class = filtersets.ComplianceBaselineFilterSet
+
+
+class IPsecProfileViewSet(NetBoxModelViewSet):
+    queryset = models.IPsecProfile.objects.select_related(
+        'ike_policy', 'ipsec_policy', 'compliance_baseline'
+    ).prefetch_related('tags')
+    serializer_class = serializers.IPsecProfileSerializer
+    filterset_class = filtersets.IPsecProfileFilterSet

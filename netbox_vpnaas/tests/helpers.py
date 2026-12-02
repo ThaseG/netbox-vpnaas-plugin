@@ -1,7 +1,7 @@
 """Shared test fixtures: factories for the Security objects (always fully validated, like the UI / API)."""
 
 from netbox_vpnaas.choices import IKEVersionChoices, IPsecProtocolChoices, PeerAuthTypeChoices
-from netbox_vpnaas.models import IKEPolicy, IKEProposal, IPsecPolicy, IPsecProposal
+from netbox_vpnaas.models import ComplianceBaseline, IKEPolicy, IKEProposal, IPsecPolicy, IPsecProfile, IPsecProposal
 
 
 def make_ike_proposal(name='ike-aes256gcm-prfsha384-x25519', **kwargs):
@@ -50,3 +50,23 @@ def make_ipsec_policy(name='child-aead-1h', proposals=(), **kwargs):
     policy.set_proposals(proposals)
     policy._pending_proposals = None
     return policy
+
+
+def make_baseline(name='Compliance-PQ-2026', **kwargs):
+    kwargs.setdefault('applies_to', ['ipsec'])
+    baseline = ComplianceBaseline(name=name, **kwargs)
+    baseline.full_clean()
+    baseline.save()
+    return baseline
+
+
+def make_ipsec_profile(name='IPSEC-PQ-CERT-EAP', ike_policy=None, ipsec_policy=None, **kwargs):
+    """A profile over the given policies (a default PQ certificate policy + AEAD child policy otherwise)."""
+    if ike_policy is None:
+        ike_policy = make_ike_policy(f'{name}-ike', proposals=[make_ike_proposal(f'{name}-ike-p', addke1=[36])])
+    if ipsec_policy is None:
+        ipsec_policy = make_ipsec_policy(f'{name}-child', proposals=[make_ipsec_proposal(f'{name}-esp')])
+    profile = IPsecProfile(name=name, ike_policy=ike_policy, ipsec_policy=ipsec_policy, **kwargs)
+    profile.full_clean()
+    profile.save()
+    return profile

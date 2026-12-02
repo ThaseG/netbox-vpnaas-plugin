@@ -1,13 +1,23 @@
+from django.db.models import Count
 from django.utils.html import format_html, format_html_join
 from netbox.views import generic
 from utilities.views import register_model_view
 
 from . import filtersets, forms, models, tables
 from .choices import (
+    AuthenticationMethodChoices,
+    ComplianceStateChoices,
+    ControlChannelWrappingChoices,
     EncryptionAlgorithmChoices,
     IntegrityAlgorithmChoices,
     KeyExchangeMethodChoices,
+    OpenVpnDataCipherChoices,
+    PeerAuthTypeChoices,
     PrfAlgorithmChoices,
+    ProfileStatusChoices,
+    SecurityStatusChoices,
+    TlsGroupChoices,
+    VPNProtocolChoices,
 )
 from .tables import choice_badges
 
@@ -47,6 +57,32 @@ def addke_rows(instance):
             badges = format_html('{} <span class="badge text-bg-secondary">optional (NONE offered)</span>', badges)
         rows.append((f'Additional KE {slot}', badges))
     return rows or [('Additional KE', None)]
+
+
+def badge(choice_set, value):
+    """A colored badge for a value of a plain ChoiceSet with colors."""
+    if value in (None, ''):
+        return None
+    labels = {item[0]: item[1] for item in choice_set.CHOICES}
+    color = choice_set.colors.get(value, 'gray')
+    return format_html('<span class="badge text-bg-{}">{}</span>', color, labels.get(value, value))
+
+
+def plain_list(choice_set, values):
+    if not values:
+        return None
+    labels = {item[0]: item[1] for item in choice_set.CHOICES}
+    return ', '.join(labels.get(v, v) for v in values)
+
+
+def link(obj):
+    return format_html('<a href="{}">{}</a>', obj.get_absolute_url(), obj) if obj else None
+
+
+def bullet_list(items):
+    if not items:
+        return None
+    return format_html('<ul class="mb-0 ps-3">{}</ul>', format_html_join('', '<li>{}</li>', ((i,) for i in items)))
 
 
 def common_rows(instance):
@@ -383,3 +419,210 @@ class IPsecPolicyBulkDeleteView(generic.BulkDeleteView):
     queryset = models.IPsecPolicy.objects.all()
     filterset = filtersets.IPsecPolicyFilterSet
     table = tables.IPsecPolicyTable
+
+
+#
+# Compliance Baseline
+#
+
+
+@register_model_view(models.ComplianceBaseline, 'list', path='', detail=False)
+class ComplianceBaselineListView(generic.ObjectListView):
+    queryset = models.ComplianceBaseline.objects.prefetch_related('tags').annotate(
+        profile_count=Count('ipsec_profiles')
+    )
+    table = tables.ComplianceBaselineTable
+    filterset = filtersets.ComplianceBaselineFilterSet
+    filterset_form = forms.ComplianceBaselineFilterForm
+
+
+@register_model_view(models.ComplianceBaseline)
+class ComplianceBaselineView(DetailView):
+    queryset = models.ComplianceBaseline.objects.all()
+
+    def get_sections(self, obj):
+        sections = [
+            (
+                'Compliance Baseline',
+                [*common_rows(obj), ('Reference Standard(s)', obj.reference), ('Version', obj.version)],
+            ),
+            (
+                'Scope',
+                [
+                    ('Applies To', plain_list(VPNProtocolChoices, obj.applies_to)),
+                    ('Minimum Security Status', badge(SecurityStatusChoices, obj.minimum_security_status)),
+                    ('Require PQ', yes_no(obj.require_post_quantum)),
+                    (
+                        'Allowed Peer Authentication Types',
+                        choice_badges(PeerAuthTypeChoices, obj.allowed_peer_auth_types)
+                        if obj.allowed_peer_auth_types
+                        else 'All',
+                    ),
+                    ('Require User Authentication', yes_no(obj.require_user_authentication)),
+                ],
+            ),
+        ]
+        if VPNProtocolChoices.IPSEC in (obj.applies_to or []):
+            sections.append(
+                (
+                    'IPsec',
+                    [
+                        ('Allowed Encryption', allowed(EncryptionAlgorithmChoices, obj.allowed_encryption_algorithms)),
+                        ('Allowed Integrity', allowed(IntegrityAlgorithmChoices, obj.allowed_integrity_algorithms)),
+                        ('Allowed PRF', allowed(PrfAlgorithmChoices, obj.allowed_prf_algorithms)),
+                        ('Allowed Key Exchange', allowed(KeyExchangeMethodChoices, obj.allowed_key_exchange_methods)),
+                        (
+                            'Allowed Certificate Authentication Methods',
+                            allowed(AuthenticationMethodChoices, obj.allowed_authentication_methods),
+                        ),
+                        ('Require PFS on Child SA', yes_no(obj.require_pfs)),
+                        ('Allow IKEv1', yes_no(obj.allow_ikev1)),
+                        ('Max IKE SA Lifetime (s)', obj.max_ike_lifetime),
+                        ('Max Child SA Lifetime (s)', obj.max_child_lifetime),
+                    ],
+                )
+            )
+        if VPNProtocolChoices.OPENVPN in (obj.applies_to or []):
+            sections.append(
+                (
+                    'OpenVPN 2.7.x',
+                    [
+                        (
+                            'Min TLS Version',
+                            obj.get_ovpn_min_tls_version_display() if obj.ovpn_min_tls_version else None,
+                        ),
+                        ('Allowed Data Ciphers', allowed(OpenVpnDataCipherChoices, obj.ovpn_allowed_data_ciphers)),
+                        ('Allowed TLS Groups', allowed(TlsGroupChoices, obj.ovpn_allowed_tls_groups)),
+                        (
+                            'Accepted Control Channel Wrapping',
+                            allowed(ControlChannelWrappingChoices, obj.ovpn_required_wrapping),
+                        ),
+                        ('Max Renegotiation Interval (s)', obj.ovpn_max_reneg_seconds),
+                    ],
+                )
+            )
+        return sections
+
+    def get_related(self, request, obj):
+        profiles = obj.ipsec_profiles.restrict(request.user, 'view')
+        return 'IPsec Profiles', tables.IPsecProfileTable(profiles, exclude=('pk',), orderable=False)
+
+
+def allowed(choice_set, values):
+    """An allow-list: empty means every choice passing the minimum security status."""
+    return choice_badges(choice_set, values) if values else 'All (passing the minimum security status)'
+
+
+@register_model_view(models.ComplianceBaseline, 'add', detail=False)
+@register_model_view(models.ComplianceBaseline, 'edit')
+class ComplianceBaselineEditView(generic.ObjectEditView):
+    queryset = models.ComplianceBaseline.objects.all()
+    form = forms.ComplianceBaselineForm
+    template_name = CONDITIONAL_EDIT_TEMPLATE
+
+
+@register_model_view(models.ComplianceBaseline, 'delete')
+class ComplianceBaselineDeleteView(generic.ObjectDeleteView):
+    queryset = models.ComplianceBaseline.objects.all()
+
+
+@register_model_view(models.ComplianceBaseline, 'bulk_edit', path='edit', detail=False)
+class ComplianceBaselineBulkEditView(generic.BulkEditView):
+    queryset = models.ComplianceBaseline.objects.annotate(profile_count=Count('ipsec_profiles'))
+    filterset = filtersets.ComplianceBaselineFilterSet
+    table = tables.ComplianceBaselineTable
+    form = forms.ComplianceBaselineBulkEditForm
+
+
+@register_model_view(models.ComplianceBaseline, 'bulk_delete', path='delete', detail=False)
+class ComplianceBaselineBulkDeleteView(generic.BulkDeleteView):
+    queryset = models.ComplianceBaseline.objects.annotate(profile_count=Count('ipsec_profiles'))
+    filterset = filtersets.ComplianceBaselineFilterSet
+    table = tables.ComplianceBaselineTable
+
+
+#
+# IPsec Profile
+#
+
+PROFILE_QUERYSET = models.IPsecProfile.objects.select_related('ike_policy', 'ipsec_policy', 'compliance_baseline')
+
+
+@register_model_view(models.IPsecProfile, 'list', path='', detail=False)
+class IPsecProfileListView(generic.ObjectListView):
+    queryset = PROFILE_QUERYSET.prefetch_related('tags')
+    table = tables.IPsecProfileTable
+    filterset = filtersets.IPsecProfileFilterSet
+    filterset_form = forms.IPsecProfileFilterForm
+
+
+@register_model_view(models.IPsecProfile)
+class IPsecProfileView(DetailView):
+    queryset = PROFILE_QUERYSET
+
+    def get_sections(self, obj):
+        return [
+            (
+                'IPsec Profile',
+                [
+                    *common_rows(obj),
+                    ('Status', badge(ProfileStatusChoices, obj.status)),
+                    ('Target Platform', obj.get_target_platform_display()),
+                ],
+            ),
+            (
+                'Policies',
+                [
+                    ('IKE Policy', link(obj.ike_policy)),
+                    ('IKE Proposals', proposal_links(obj.ike_policy.ordered_proposals)),
+                    ('IPsec Policy', link(obj.ipsec_policy)),
+                    ('IPsec Proposals', proposal_links(obj.ipsec_policy.ordered_proposals)),
+                    ('Compliance Baseline', link(obj.compliance_baseline)),
+                ],
+            ),
+            (
+                'Computed',
+                [
+                    ('Post-Quantum', yes_no(obj.is_post_quantum)),
+                    ('Peer Authentication Type', PeerAuthTypeChoices.label(obj.peer_auth_type)),
+                    ('Requires User Authentication (AAA)', yes_no(obj.requires_user_authentication)),
+                    ('User Auth Transport', obj.user_auth_transport),
+                    ('Used by (VPN objects)', obj.used_by),
+                ],
+            ),
+            (
+                'Compliance',
+                [
+                    ('Compliance State', badge(ComplianceStateChoices, obj.compliance_state)),
+                    ('Compliance Findings', bullet_list(obj.compliance_findings)),
+                    ('Last Evaluated', obj.last_evaluated),
+                ],
+            ),
+        ]
+
+
+@register_model_view(models.IPsecProfile, 'add', detail=False)
+@register_model_view(models.IPsecProfile, 'edit')
+class IPsecProfileEditView(generic.ObjectEditView):
+    queryset = models.IPsecProfile.objects.all()
+    form = forms.IPsecProfileForm
+
+
+@register_model_view(models.IPsecProfile, 'delete')
+class IPsecProfileDeleteView(generic.ObjectDeleteView):
+    queryset = models.IPsecProfile.objects.all()
+
+
+@register_model_view(models.IPsecProfile, 'bulk_edit', path='edit', detail=False)
+class IPsecProfileBulkEditView(generic.BulkEditView):
+    queryset = PROFILE_QUERYSET
+    filterset = filtersets.IPsecProfileFilterSet
+    table = tables.IPsecProfileTable
+    form = forms.IPsecProfileBulkEditForm
+
+
+@register_model_view(models.IPsecProfile, 'bulk_delete', path='delete', detail=False)
+class IPsecProfileBulkDeleteView(generic.BulkDeleteView):
+    queryset = PROFILE_QUERYSET
+    filterset = filtersets.IPsecProfileFilterSet
+    table = tables.IPsecProfileTable

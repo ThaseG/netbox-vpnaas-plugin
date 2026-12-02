@@ -3,6 +3,7 @@ from django.db.models import Q
 from netbox.filtersets import NetBoxModelFilterSet
 
 from .choices import (
+    ComplianceStateChoices,
     EncryptionAlgorithmChoices,
     ESNChoices,
     IKEModeChoices,
@@ -11,9 +12,13 @@ from .choices import (
     IPsecProtocolChoices,
     KeyExchangeMethodChoices,
     PeerAuthTypeChoices,
+    ProfileStatusChoices,
+    SecurityStatusChoices,
+    TargetPlatformChoices,
     UserAuthenticationModeChoices,
+    VPNProtocolChoices,
 )
-from .models import IKEPolicy, IKEProposal, IPsecPolicy, IPsecProposal
+from .models import ComplianceBaseline, IKEPolicy, IKEProposal, IPsecPolicy, IPsecProfile, IPsecProposal
 
 
 class ArrayContainsFilter(django_filters.MultipleChoiceFilter):
@@ -148,3 +153,45 @@ class IPsecPolicyFilterSet(SearchMixin, NetBoxModelFilterSet):
             'tfc_padding',
             'description',
         )
+
+
+class ComplianceBaselineFilterSet(SearchMixin, NetBoxModelFilterSet):
+    applies_to = ArrayContainsFilter(field_name='applies_to', choices=VPNProtocolChoices, label='Applies to')
+    minimum_security_status = django_filters.MultipleChoiceFilter(choices=SecurityStatusChoices)
+
+    class Meta:
+        model = ComplianceBaseline
+        fields = (
+            'id',
+            'name',
+            'reference',
+            'version',
+            'require_post_quantum',
+            'require_user_authentication',
+            'require_pfs',
+            'allow_ikev1',
+            'max_ike_lifetime',
+            'max_child_lifetime',
+            'ovpn_min_tls_version',
+            'ovpn_max_reneg_seconds',
+            'description',
+        )
+
+
+class IPsecProfileFilterSet(SearchMixin, NetBoxModelFilterSet):
+    ike_policy_id = django_filters.ModelMultipleChoiceFilter(queryset=IKEPolicy.objects.all(), label='IKE policy (ID)')
+    ipsec_policy_id = django_filters.ModelMultipleChoiceFilter(
+        queryset=IPsecPolicy.objects.all(),
+        label='IPsec policy (ID)',
+    )
+    compliance_baseline_id = django_filters.ModelMultipleChoiceFilter(
+        queryset=ComplianceBaseline.objects.all(),
+        label='Compliance baseline (ID)',
+    )
+    target_platform = django_filters.MultipleChoiceFilter(choices=TargetPlatformChoices)
+    status = django_filters.MultipleChoiceFilter(choices=ProfileStatusChoices)
+    compliance_state = django_filters.MultipleChoiceFilter(choices=ComplianceStateChoices)
+
+    class Meta:
+        model = IPsecProfile
+        fields = ('id', 'name', 'description')

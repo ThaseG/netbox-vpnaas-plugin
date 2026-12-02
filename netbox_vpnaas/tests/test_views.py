@@ -5,9 +5,9 @@ from django.urls import reverse
 from users.models import User
 
 from netbox_vpnaas.forms import IKEPolicyForm, IKEProposalForm
-from netbox_vpnaas.models import IKEPolicy, IKEProposal, IPsecPolicy
+from netbox_vpnaas.models import ComplianceBaseline, IKEPolicy, IKEProposal, IPsecPolicy, IPsecProfile
 
-from .helpers import make_ike_policy, make_ike_proposal, make_ipsec_proposal
+from .helpers import make_baseline, make_ike_policy, make_ike_proposal, make_ipsec_policy, make_ipsec_proposal
 
 
 class ViewsTestCase(TestCase):
@@ -111,3 +111,60 @@ class ViewsTestCase(TestCase):
         self.assertEqual(form.initial['proposals'], [b.pk, a.pk])
         html = str(form['proposals'])
         self.assertLess(html.index(f'value="{b.pk}"'), html.index(f'value="{a.pk}"'))
+
+    def test_compliance_baseline_form_clears_hidden_fields(self):
+        response = self.post(
+            'compliancebaseline_add',
+            {
+                'name': 'ui-baseline',
+                'applies_to': ['openvpn'],
+                'minimum_security_status': 'acceptable',
+                'allowed_encryption_algorithms': ['aes-256-gcm'],  # IPsec field, hidden -> dropped
+                'require_pfs': 'on',  # hidden -> null
+                'ovpn_min_tls_version': '1.3',
+                'ovpn_allowed_tls_groups': ['X25519MLKEM768'],
+            },
+        )
+        self.assertEqual(response.status_code, 302, response.content.decode()[:2000])
+        baseline = ComplianceBaseline.objects.get(name='ui-baseline')
+        self.assertIsNone(baseline.allowed_encryption_algorithms)
+        self.assertIsNone(baseline.require_pfs)
+        self.assertEqual(baseline.ovpn_min_tls_version, '1.3')
+        self.assertEqual(baseline.ovpn_allowed_tls_groups, ['X25519MLKEM768'])
+
+    def test_ipsec_profile_form(self):
+        ike_policy = make_ike_policy(proposals=[make_ike_proposal('p', addke1=[36])])
+        child = make_ipsec_policy(proposals=[make_ipsec_proposal('esp')])
+        baseline = make_baseline()
+        response = self.post(
+            'ipsecprofile_add',
+            {
+                'name': 'IPSEC-PQ-CERT-EAP',
+                'ike_policy': ike_policy.pk,
+                'ipsec_policy': child.pk,
+                'compliance_baseline': baseline.pk,
+                'target_platform': 'strongswan',
+                'status': 'active',
+            },
+        )
+        self.assertEqual(response.status_code, 302, response.content.decode()[:2000])
+        profile = IPsecProfile.objects.get()
+        self.assertEqual(profile.compliance_state, 'compliant')
+
+        # An OpenVPN-only baseline is not offered and is rejected.
+        openvpn = make_baseline('openvpn', applies_to=['openvpn'])
+        response = self.post(
+            'ipsecprofile_edit',
+            {
+                'name': 'IPSEC-PQ-CERT-EAP',
+                'ike_policy': ike_policy.pk,
+                'ipsec_policy': child.pk,
+                'compliance_baseline': openvpn.pk,
+                'target_platform': 'strongswan',
+                'status': 'active',
+            },
+            profile.pk,
+        )
+        self.assertEqual(response.status_code, 200)
+        profile.refresh_from_db()
+        self.assertEqual(profile.compliance_baseline, baseline)

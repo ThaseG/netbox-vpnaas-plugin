@@ -5,16 +5,21 @@ from rest_framework import serializers
 from .. import crypto
 from ..choices import (
     AuthenticationMethodChoices,
+    ComplianceStateChoices,
     ESNChoices,
     IKEModeChoices,
     IKEVersionChoices,
     IPsecProtocolChoices,
     PeerAuthTypeChoices,
+    ProfileStatusChoices,
+    SecurityStatusChoices,
     SignatureHashChoices,
     SignatureSchemeChoices,
+    TargetPlatformChoices,
+    TlsVersionChoices,
     UserAuthenticationModeChoices,
 )
-from ..models import IKEPolicy, IKEProposal, IPsecPolicy, IPsecProposal
+from ..models import ComplianceBaseline, IKEPolicy, IKEProposal, IPsecPolicy, IPsecProfile, IPsecProposal
 
 ADDKE_FIELDS = tuple(name for n in crypto.ADDKE_SLOTS for name in (f'addke{n}', f'addke{n}_optional'))
 COMMON_TAIL = ('optional', 'description', 'comments', 'tags', 'custom_fields', 'created', 'last_updated')
@@ -190,3 +195,86 @@ class IPsecPolicySerializer(OrderedProposalsSerializerMixin, NetBoxModelSerializ
             *COMMON_TAIL,
         )
         brief_fields = BRIEF
+
+
+#
+# Compliance Baseline
+#
+
+
+class ComplianceBaselineSerializer(NetBoxModelSerializer):
+    minimum_security_status = ChoiceField(choices=SecurityStatusChoices, required=False)
+    ovpn_min_tls_version = ChoiceField(choices=TlsVersionChoices, required=False, allow_null=True)
+
+    class Meta:
+        model = ComplianceBaseline
+        fields = (
+            *HEAD,
+            'reference',
+            'version',
+            'applies_to',
+            'minimum_security_status',
+            'require_post_quantum',
+            'allowed_peer_auth_types',
+            'require_user_authentication',
+            'allowed_encryption_algorithms',
+            'allowed_integrity_algorithms',
+            'allowed_prf_algorithms',
+            'allowed_key_exchange_methods',
+            'allowed_authentication_methods',
+            'require_pfs',
+            'allow_ikev1',
+            'max_ike_lifetime',
+            'max_child_lifetime',
+            'ovpn_min_tls_version',
+            'ovpn_allowed_data_ciphers',
+            'ovpn_allowed_tls_groups',
+            'ovpn_required_wrapping',
+            'ovpn_max_reneg_seconds',
+            *COMMON_TAIL,
+        )
+        brief_fields = BRIEF
+
+
+#
+# IPsec Profile
+#
+
+
+class IPsecProfileSerializer(NetBoxModelSerializer):
+    ike_policy = IKEPolicySerializer(nested=True)
+    ipsec_policy = IPsecPolicySerializer(nested=True)
+    compliance_baseline = ComplianceBaselineSerializer(nested=True, required=False, allow_null=True)
+    target_platform = ChoiceField(choices=TargetPlatformChoices, required=False)
+    status = ChoiceField(choices=ProfileStatusChoices, required=False)
+    is_post_quantum = ReadOnlyBool()
+    peer_auth_type = ReadOnlyString()
+    requires_user_authentication = ReadOnlyBool()
+    user_auth_transport = ReadOnlyString()
+    compliance_state = ChoiceField(choices=ComplianceStateChoices, read_only=True)
+    compliance_findings = serializers.ListField(child=serializers.CharField(), read_only=True)
+    last_evaluated = serializers.DateTimeField(read_only=True)
+    used_by = serializers.IntegerField(read_only=True)
+    warnings = serializers.ListField(child=serializers.CharField(), read_only=True)
+
+    class Meta:
+        model = IPsecProfile
+        fields = (
+            *HEAD,
+            'ike_policy',
+            'ipsec_policy',
+            'compliance_baseline',
+            'target_platform',
+            'status',
+            'is_post_quantum',
+            'peer_auth_type',
+            'requires_user_authentication',
+            'user_auth_transport',
+            'compliance_state',
+            'compliance_findings',
+            'last_evaluated',
+            'used_by',
+            'warnings',
+            *COMMON_TAIL,
+        )
+        brief_fields = (*BRIEF, 'status')

@@ -20,4 +20,6 @@ urlpatterns = (
     *model_urls('ike-policies', 'ikepolicy'),
     *model_urls('ipsec-proposals', 'ipsecproposal'),
     *model_urls('ipsec-policies', 'ipsecpolicy'),
+    *model_urls('compliance-baselines', 'compliancebaseline'),
+    *model_urls('ipsec-profiles', 'ipsecprofile'),
 )

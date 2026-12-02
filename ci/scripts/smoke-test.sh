@@ -17,8 +17,10 @@
 #           proving all three plugins load side by side.
 #   - api:  POST -> GET -> PATCH -> DELETE round trip against
 #           /api/plugins/vpnaas/ike-proposals/, plus an IKE policy referencing
-#           it (ordered proposals), so the showcase instance isn't left with
-#           leftover test rows after a pass.
+#           it (ordered proposals) and an IPsec profile bundling it with a
+#           compliance baseline (computed compliance state). Everything is
+#           deleted again, so the showcase instance isn't left with leftover
+#           test rows after a pass.
 set -euo pipefail
 
 : "${NETBOX_SUPERUSER_API_TOKEN:?NETBOX_SUPERUSER_API_TOKEN must be set}"
@@ -86,6 +88,7 @@ expect_status "POST /login/ (session login)" "$login_status" "302"
 
 for page in /plugins/vpnaas/ike-proposals/ /plugins/vpnaas/ike-policies/ \
   /plugins/vpnaas/ipsec-proposals/ /plugins/vpnaas/ipsec-policies/ \
+  /plugins/vpnaas/compliance-baselines/ /plugins/vpnaas/ipsec-profiles/ \
   /plugins/cve/cves/ /plugins/pki/certificates/; do
   status=$(curl -sS -b "$COOKIE_JAR" -o /dev/null -w '%{http_code}' "$BASE_URL$page")
   expect_status "GET $page (authenticated session)" "$status" "200"
@@ -133,9 +136,50 @@ policy_pq=$(json_field "$RESPONSE_FILE" "[p['id'] for p in d['proposals']] == [$
 status=$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -X DELETE "$detail_url" -H "$API_AUTH_HEADER")
 expect_status "DELETE $detail_url (still used by a policy)" "$status" "409" "$RESPONSE_FILE"
 
+#
+# API: compliance baseline + IPsec profile bundling the policy above. The
+# profile's compliance state is computed server-side (read-only).
+#
+
+status=$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -X POST "$BASE_URL/api/plugins/vpnaas/ipsec-proposals/" \
+  -H "$API_AUTH_HEADER" -H "Content-Type: application/json" \
+  -d '{"name": "smoke-esp", "encryption_algorithms": ["aes-256-gcm"], "pfs_key_exchange_methods": [31]}')
+expect_status "POST /api/plugins/vpnaas/ipsec-proposals/" "$status" "201" "$RESPONSE_FILE"
+esp_id=$(json_field "$RESPONSE_FILE" "d['id']")
+
+status=$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -X POST "$BASE_URL/api/plugins/vpnaas/ipsec-policies/" \
+  -H "$API_AUTH_HEADER" -H "Content-Type: application/json" \
+  -d "{\"name\": \"smoke-child\", \"proposals\": [$esp_id]}")
+expect_status "POST /api/plugins/vpnaas/ipsec-policies/" "$status" "201" "$RESPONSE_FILE"
+child_id=$(json_field "$RESPONSE_FILE" "d['id']")
+
+status=$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -X POST "$BASE_URL/api/plugins/vpnaas/compliance-baselines/" \
+  -H "$API_AUTH_HEADER" -H "Content-Type: application/json" \
+  -d '{"name": "smoke-baseline", "applies_to": ["ipsec"], "allowed_peer_auth_types": ["certificate"]}')
+expect_status "POST /api/plugins/vpnaas/compliance-baselines/" "$status" "201" "$RESPONSE_FILE"
+baseline_id=$(json_field "$RESPONSE_FILE" "d['id']")
+
+status=$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -X POST "$BASE_URL/api/plugins/vpnaas/ipsec-profiles/" \
+  -H "$API_AUTH_HEADER" -H "Content-Type: application/json" \
+  -d "{\"name\": \"smoke-profile\", \"ike_policy\": $policy_id, \"ipsec_policy\": $child_id,
+       \"compliance_baseline\": $baseline_id, \"target_platform\": \"strongswan\"}")
+expect_status "POST /api/plugins/vpnaas/ipsec-profiles/" "$status" "201" "$RESPONSE_FILE"
+profile_id=$(json_field "$RESPONSE_FILE" "d['id']")
+# The smoke IKE policy uses PSK, which the baseline doesn't allow -> non-compliant with a finding.
+compliance=$(json_field "$RESPONSE_FILE" "d['compliance_state']['value'], len(d['compliance_findings']), d['peer_auth_type']")
+[ "$compliance" = "non-compliant 1 psk" ] || fail "IPsec profile compliance not computed as expected: $compliance"
+
 status=$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -X DELETE \
   "$BASE_URL/api/plugins/vpnaas/ike-policies/$policy_id/" -H "$API_AUTH_HEADER")
-expect_status "DELETE /api/plugins/vpnaas/ike-policies/$policy_id/" "$status" "204" "$RESPONSE_FILE"
+expect_status "DELETE /api/plugins/vpnaas/ike-policies/$policy_id/ (still used by a profile)" "$status" "409" \
+  "$RESPONSE_FILE"
+
+for path in "ipsec-profiles/$profile_id" "compliance-baselines/$baseline_id" "ipsec-policies/$child_id" \
+  "ipsec-proposals/$esp_id" "ike-policies/$policy_id"; do
+  status=$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -X DELETE \
+    "$BASE_URL/api/plugins/vpnaas/$path/" -H "$API_AUTH_HEADER")
+  expect_status "DELETE /api/plugins/vpnaas/$path/" "$status" "204" "$RESPONSE_FILE"
+done
 
 status=$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -X DELETE "$detail_url" -H "$API_AUTH_HEADER")
 expect_status "DELETE $detail_url" "$status" "204" "$RESPONSE_FILE"

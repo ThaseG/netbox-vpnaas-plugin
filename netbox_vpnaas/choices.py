@@ -161,6 +161,50 @@ class UserAuthTransportChoices(ChoiceSet):
     ]
 
 
+class VPNProtocolChoices(ChoiceSet):
+    """Which VPN technology a compliance baseline applies to (WireGuard is out of scope)."""
+
+    IPSEC = 'ipsec'
+    OPENVPN = 'openvpn'
+
+    CHOICES = [
+        (IPSEC, 'IPsec'),
+        (OPENVPN, 'OpenVPN'),
+    ]
+
+
+class ProfileStatusChoices(ChoiceSet):
+    """Life cycle of a security profile. Deprecated / retired profiles can't be newly referenced by a VPN."""
+
+    PLANNED = 'planned'
+    ACTIVE = 'active'
+    DEPRECATED = 'deprecated'
+    RETIRED = 'retired'
+
+    CHOICES = [
+        (PLANNED, 'Planned', 'cyan'),
+        (ACTIVE, 'Active', 'green'),
+        (DEPRECATED, 'Deprecated', 'orange'),
+        (RETIRED, 'Retired', 'red'),
+    ]
+
+    NOT_REFERENCEABLE = (DEPRECATED, RETIRED)
+
+
+class ComplianceStateChoices(ChoiceSet):
+    """Read-only result of evaluating a profile against its compliance baseline."""
+
+    COMPLIANT = 'compliant'
+    NON_COMPLIANT = 'non-compliant'
+    NOT_EVALUATED = 'not-evaluated'
+
+    CHOICES = [
+        (COMPLIANT, 'Compliant', 'green'),
+        (NON_COMPLIANT, 'Non-compliant', 'red'),
+        (NOT_EVALUATED, 'Not evaluated', 'gray'),
+    ]
+
+
 #
 # IPsec – generic
 #
@@ -453,6 +497,83 @@ class SignatureHashChoices(MetaChoiceSet):
         _c('sha2-384', 'SHA2-384', R),
         _c('sha2-512', 'SHA2-512', R),
         _c('identity', 'Identity', R, note='Required for Ed25519/Ed448 and ML-DSA'),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+#
+# OpenVPN 2.7.x (security spec §7.2) — the sets the compliance baseline already references. The OpenVPN profiles
+# that use them (and the remaining OpenVPN sets) follow with the OpenVPN section.
+#
+
+
+class TlsVersionChoices(ChoiceSet):
+    TLS_1_2 = '1.2'
+    TLS_1_3 = '1.3'
+
+    CHOICES = [
+        (TLS_1_2, 'TLS 1.2'),
+        (TLS_1_3, 'TLS 1.3'),
+    ]
+
+
+class OpenVpnDataCipherChoices(MetaChoiceSet):
+    """Flags: aead, dco (usable with Data Channel Offload)."""
+
+    ITEMS = (
+        _c('AES-256-GCM', 'AES-256-GCM', R, flags=('aead', 'dco')),
+        _c('AES-128-GCM', 'AES-128-GCM', R, flags=('aead', 'dco')),
+        _c('CHACHA20-POLY1305', 'ChaCha20-Poly1305', R, flags=('aead', 'dco')),
+        _c('AES-192-GCM', 'AES-192-GCM', A, flags=('aead', 'dco')),
+        _c('AES-256-CBC', 'AES-256-CBC', D, note='Requires an auth digest, no DCO, no epoch keys'),
+        _c('AES-128-CBC', 'AES-128-CBC', D, note='Requires an auth digest, no DCO, no epoch keys'),
+        _c('BF-CBC', 'Blowfish-CBC', F, note='Only listed to audit legacy configs, never rendered'),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+class TlsGroupChoices(MetaChoiceSet):
+    """
+    Value = OpenSSL group name (--tls-groups). Flags: pq, hybrid, tls12 (usable with TLS 1.2) and the minimum crypto
+    library as "lib-<library>".
+    """
+
+    ITEMS = (
+        _c('X25519MLKEM768', 'X25519 + ML-KEM-768 (hybrid)', R, flags=('pq', 'hybrid', 'lib-openssl-3.5')),
+        _c('SecP256r1MLKEM768', 'P-256 + ML-KEM-768 (hybrid)', R, flags=('pq', 'hybrid', 'lib-openssl-3.5')),
+        _c(
+            'SecP384r1MLKEM1024',
+            'P-384 + ML-KEM-1024 (hybrid)',
+            R,
+            flags=('pq', 'hybrid', 'lib-openssl-3.5'),
+            note='CNSA 2.0 transition',
+        ),
+        _c('MLKEM768', 'ML-KEM-768 (pure)', A, flags=('pq', 'lib-openssl-3.5')),
+        _c('MLKEM1024', 'ML-KEM-1024 (pure)', A, flags=('pq', 'lib-openssl-3.5')),
+        _c('MLKEM512', 'ML-KEM-512 (pure)', A, flags=('pq', 'lib-openssl-3.5')),
+        _c('X25519', 'X25519', R, flags=('tls12',)),
+        _c('X448', 'X448', R, flags=('tls12',)),
+        _c('secp384r1', 'NIST P-384', R, flags=('tls12',)),
+        _c('secp521r1', 'NIST P-521', R, flags=('tls12',)),
+        _c('secp256r1', 'NIST P-256', A, flags=('tls12',)),
+        _c('brainpoolP384r1tls13', 'Brainpool P-384 (TLS 1.3)', A, flags=('lib-openssl-3.0',)),
+        _c('brainpoolP256r1tls13', 'Brainpool P-256 (TLS 1.3)', A, flags=('lib-openssl-3.0',)),
+        _c('ffdhe4096', 'FFDHE 4096', A),
+        _c('ffdhe3072', 'FFDHE 3072', A),
+        _c('ffdhe2048', 'FFDHE 2048', D),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+class ControlChannelWrappingChoices(MetaChoiceSet):
+    ITEMS = (
+        _c('tls-crypt-v2', 'tls-crypt-v2 (per-client key, encrypt + auth)', R),
+        _c('tls-crypt', 'tls-crypt (shared key, encrypt + auth)', R),
+        _c('tls-auth', 'tls-auth (shared key, HMAC only)', A),
+        _c('none', 'None', D),
     )
     CHOICES = _choices(ITEMS)
     META = _meta(ITEMS)

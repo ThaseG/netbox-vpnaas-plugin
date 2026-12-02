@@ -23,6 +23,8 @@ security_items = (
     item('ikepolicy', 'IKE Policies'),
     item('ipsecproposal', 'IPsec Proposals'),
     item('ipsecpolicy', 'IPsec Policies'),
+    item('compliancebaseline', 'Compliance Baselines'),
+    item('ipsecprofile', 'IPsec Profiles'),
 )
 
 menu = PluginMenu(

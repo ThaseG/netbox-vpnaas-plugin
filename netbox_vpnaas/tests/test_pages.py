@@ -22,11 +22,18 @@ from django.urls import URLPattern, URLResolver, reverse
 from extras.models import Tag
 from users.models import User
 
-from netbox_vpnaas import tables, urls
+from netbox_vpnaas import navigation, tables, urls
 from netbox_vpnaas.choices import IKEVersionChoices
-from netbox_vpnaas.models import IKEPolicy, IKEProposal, IPsecPolicy, IPsecProposal
+from netbox_vpnaas.models import ComplianceBaseline, IKEPolicy, IKEProposal, IPsecPolicy, IPsecProfile, IPsecProposal
 
-from .helpers import make_ike_policy, make_ike_proposal, make_ipsec_policy, make_ipsec_proposal
+from .helpers import (
+    make_baseline,
+    make_ike_policy,
+    make_ike_proposal,
+    make_ipsec_policy,
+    make_ipsec_profile,
+    make_ipsec_proposal,
+)
 
 # URL name prefix -> model.
 MODELS = {
@@ -34,6 +41,8 @@ MODELS = {
     'ikepolicy': IKEPolicy,
     'ipsecproposal': IPsecProposal,
     'ipsecpolicy': IPsecPolicy,
+    'compliancebaseline': ComplianceBaseline,
+    'ipsecprofile': IPsecProfile,
 }
 
 # List view URL name -> its table.
@@ -42,6 +51,8 @@ LISTS = {
     'ikepolicy_list': tables.IKEPolicyTable,
     'ipsecproposal_list': tables.IPsecProposalTable,
     'ipsecpolicy_list': tables.IPsecPolicyTable,
+    'compliancebaseline_list': tables.ComplianceBaselineTable,
+    'ipsecprofile_list': tables.IPsecProfileTable,
 }
 
 # A few filtered lists per view, so the filter forms render with values selected.
@@ -68,6 +79,19 @@ FILTERS = {
         {'strict_proposals': 'false'},
         {'q': 'child'},
     ],
+    'compliancebaseline_list': [
+        {'applies_to': ['ipsec', 'openvpn']},
+        {'minimum_security_status': ['recommended']},
+        {'require_post_quantum': 'true'},
+        {'allow_ikev1': 'true'},
+        {'q': 'base'},
+    ],
+    'ipsecprofile_list': [
+        {'status': ['active', 'retired']},
+        {'target_platform': ['fortigate']},
+        {'compliance_state': ['compliant', 'non-compliant', 'not-evaluated']},
+        {'q': 'prof'},
+    ],
 }
 
 
@@ -76,6 +100,15 @@ def body(response):
     if response.streaming:
         return b''.join(response.streaming_content).decode()
     return response.content.decode()
+
+
+def is_protected(obj):
+    """True when a PROTECT foreign key still points at obj (proposal in a policy, policy / baseline in a profile)."""
+    for relation in ('policy_assignments', 'ipsec_profiles'):
+        manager = getattr(obj, relation, None)
+        if manager is not None and manager.exists():
+            return True
+    return False
 
 
 def walk(patterns, needs_pk=False):
@@ -182,8 +215,56 @@ class PagesTestCase(TestCase):
             comments='c',
         )
         child.tags.set([tag])
-        make_ipsec_policy('child-ah', proposals=[ah], replay_window=0, strict_proposals=False)
+        child_ah = make_ipsec_policy('child-ah', proposals=[ah], replay_window=0, strict_proposals=False)
         make_ipsec_policy('child-empty')
+
+        # Compliance baselines: both protocols with every list filled, IPsec only (IKEv1 allowed), OpenVPN only.
+        strict = make_baseline(
+            'base-strict',
+            applies_to=['ipsec', 'openvpn'],
+            reference='BSI TR-02102-3',
+            version='1.0',
+            minimum_security_status='recommended',
+            require_post_quantum=True,
+            allowed_peer_auth_types=['certificate'],
+            require_user_authentication=True,
+            allowed_encryption_algorithms=['aes-256-gcm'],
+            allowed_integrity_algorithms=['hmac-sha384'],
+            allowed_prf_algorithms=['prf-hmac-sha384'],
+            allowed_key_exchange_methods=[31, 36],
+            allowed_authentication_methods=['digital-signature'],
+            max_ike_lifetime=3600,
+            max_child_lifetime=1800,
+            ovpn_min_tls_version='1.3',
+            ovpn_allowed_data_ciphers=['AES-256-GCM'],
+            ovpn_allowed_tls_groups=['X25519MLKEM768'],
+            ovpn_required_wrapping=['tls-crypt-v2'],
+            ovpn_max_reneg_seconds=3600,
+            optional={'k': 'v'},
+            comments='c',
+        )
+        strict.tags.set([tag])
+        legacy = make_baseline('base-legacy', allow_ikev1=True, require_pfs=False)
+        make_baseline('base-openvpn', applies_to=['openvpn'])
+
+        # IPsec profiles: non-compliant with findings, compliant IKEv1, not evaluated on FortiGate (warning).
+        profile = make_ipsec_profile(
+            'prof-strict', ike_policy=cert, ipsec_policy=child, compliance_baseline=strict, status='active'
+        )
+        profile.tags.set([tag])
+        make_ipsec_profile(
+            'prof-v1',
+            ike_policy=IKEPolicy.objects.get(name='pol-v1'),
+            ipsec_policy=child_ah,
+            compliance_baseline=legacy,
+        )
+        fg_child = make_ipsec_policy(
+            'child-fg', proposals=[make_ipsec_proposal('esp-fg', pfs_key_exchange_methods=[20])], lifetime_packets=10
+        )
+        fg_ike = make_ike_policy('pol-fg', proposals=[make_ike_proposal('ike-fg', key_exchange_methods=[20])])
+        make_ipsec_profile(
+            'prof-fg', ike_policy=fg_ike, ipsec_policy=fg_child, target_platform='fortigate', status='retired'
+        )
 
     def setUp(self):
         self.user = User.objects.create_superuser(username='pages-admin', password='x')
@@ -207,10 +288,9 @@ class PagesTestCase(TestCase):
                     objects = list(model.objects.all())
                     self.assertTrue(objects, f'No {model.__name__} test data for {name}')
                     for obj in objects:
-                        # Deleting a proposal still used by a policy is blocked (PROTECT): NetBox redirects
+                        # Deleting an object still referenced elsewhere is blocked (PROTECT): NetBox redirects
                         # back with an error message instead of showing the confirmation page.
-                        protected = name.endswith('_delete') and getattr(obj, 'policy_assignments', None)
-                        expected = 302 if protected and obj.policy_assignments.exists() else 200
+                        expected = 302 if name.endswith('_delete') and is_protected(obj) else 200
                         self.get(reverse(f'plugins:netbox_vpnaas:{name}', args=[obj.pk]), expected=expected)
                 elif name.endswith(('_bulk_edit', '_bulk_delete')):
                     # Without _apply / _confirm this renders the confirmation page with its table.
@@ -221,7 +301,17 @@ class PagesTestCase(TestCase):
                 else:
                     self.get(reverse(f'plugins:netbox_vpnaas:{name}'))
             tested.add(name)
-        self.assertGreaterEqual(len(tested), 4 * 9)
+        self.assertGreaterEqual(len(tested), len(MODELS) * 9)
+
+    def test_every_menu_item_renders(self):
+        """Every navigation menu entry (list) and its buttons (add) respond for a logged-in user."""
+        items = [item for group in navigation.menu.groups for item in group.items]
+        self.assertEqual({item.link for item in items}, {f'plugins:netbox_vpnaas:{name}' for name in LISTS})
+        for item in items:
+            with self.subTest(menu=item.link_text):
+                self.get(reverse(item.link))
+                for button in item.buttons:
+                    self.get(reverse(button.link))
 
     def test_lists_render_every_column(self):
         for name, table in LISTS.items():

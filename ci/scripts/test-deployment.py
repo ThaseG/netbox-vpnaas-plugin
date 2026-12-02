@@ -18,7 +18,8 @@ earlier in the same run.
 
 File order in the JSON *is* creation order — an object referenced by a
 later entry must be listed earlier in the file: proposals before the
-policies that list them (in preference order). JSON can't hold comments, so
+policies that list them (in preference order), and policies + compliance
+baselines before the IPsec profiles that bundle them. JSON can't hold comments, so
 that ordering requirement — and the object graph itself — is documented here
 and in REFERENCE_FIELDS instead.
 
@@ -72,6 +73,11 @@ REFERENCE_FIELDS = {
     },
     'plugins/vpnaas/ipsec-policies/': {
         'proposals': 'plugins/vpnaas/ipsec-proposals/',
+    },
+    'plugins/vpnaas/ipsec-profiles/': {
+        'ike_policy': 'plugins/vpnaas/ike-policies/',
+        'ipsec_policy': 'plugins/vpnaas/ipsec-policies/',
+        'compliance_baseline': 'plugins/vpnaas/compliance-baselines/',
     },
 }
 
@@ -202,6 +208,8 @@ PLUGIN_LISTS = (
     '/plugins/vpnaas/ike-policies/',
     '/plugins/vpnaas/ipsec-proposals/',
     '/plugins/vpnaas/ipsec-policies/',
+    '/plugins/vpnaas/compliance-baselines/',
+    '/plugins/vpnaas/ipsec-profiles/',
 )
 OBJECT_SUBPAGES = ('', 'edit/', 'delete/', 'changelog/', 'journal/')
 

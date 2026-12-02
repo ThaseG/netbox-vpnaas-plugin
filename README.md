@@ -6,9 +6,9 @@ security profiles (including post-quantum options), AAA, connection profiles, VP
 The plugin's Django app label is `netbox_vpnaas`. In NetBox it appears as **VPNaaS**, and its pages live under
 `/plugins/vpnaas/` (REST API: `/api/plugins/vpnaas/`).
 
-> **Status: early development (0.1.x).** This first release covers the **Security → IPsec** building blocks
-> (IKE / IPsec proposals and policies). Compliance baselines, IPsec / OpenVPN profiles, AAA, connection profiles,
-> gateways, VPNs and VPN services follow in the next releases.
+> **Status: early development (0.2.x).** The **Security → IPsec** part is complete: IKE / IPsec proposals and
+> policies, compliance baselines and IPsec profiles. OpenVPN profiles, AAA, connection profiles, gateways, VPNs and
+> VPN services follow in the next releases.
 
 ## Principles
 
@@ -22,7 +22,7 @@ The plugin's Django app label is `netbox_vpnaas`. In NetBox it appears as **VPNa
 - **Order = preference.** Algorithm lists and the proposals of a policy are ordered. Drag items to reorder them in
   the UI; the API keeps the order you send.
 
-## Data model (Security → IPsec)
+## Data model (Security)
 
 | Model | URL | Description |
 | --- | --- | --- |
@@ -30,6 +30,8 @@ The plugin's Django app label is `netbox_vpnaas`. In NetBox it appears as **VPNa
 | **IKE Policy** | `ike-policies/` | Ordered IKE proposals + peer authentication *type* (certificate / PSK) and method / signature scheme / hash, remote user authentication requirement (details live in AAA), PPK requirement (RFC 8784), reauthentication. |
 | **IPsec Proposal** | `ipsec-proposals/` | One Child SA proposal: ESP or AH, encryption / integrity lists, PFS key exchange plus additional key exchanges, ESN. |
 | **IPsec Policy** | `ipsec-policies/` | Ordered IPsec proposals + lifetimes (seconds / KB / packets), rekey jitter, replay window, TFC padding. |
+| **Compliance Baseline** | `compliance-baselines/` | Customer / contract policy for IPsec and/or OpenVPN: minimum security status, PQ / user-auth requirements, allowed peer auth types and algorithms, PFS / IKEv1 rules, maximum lifetimes, OpenVPN TLS rules. |
+| **IPsec Profile** | `ipsec-profiles/` | What a VPN references: IKE policy + IPsec policy + optional compliance baseline, target platform (strongSwan / FortiGate / generic) and status (planned / active / deprecated / retired). |
 
 Every object also has *Optional JSON parameters*, description, comments, tags, custom fields, journal and change log.
 
@@ -41,7 +43,13 @@ Computed, read-only values (UI and API):
   supported there), e.g. `aes256gcm16-prfsha384-x25519-ke1_mlkem768`.
 - **Requires User Authentication / User Auth Transport** (IKE policies) — the contract to the AAA section
   (`ikev2-eap`).
-- **Warnings** — deprecated algorithms, aggressive mode with PSK, no PFS, anti-replay disabled.
+- **Peer Authentication Type / Requires User Authentication / User Auth Transport / Post-Quantum** (IPsec
+  profiles) — taken from the IKE policy.
+- **Compliance State / Findings / Last Evaluated** (IPsec profiles) — the profile evaluated against its baseline
+  (*compliant*, *non-compliant* with readable findings, or *not evaluated* without a baseline). Stored, and
+  recalculated whenever the profile or any linked proposal, policy or baseline changes.
+- **Warnings** — deprecated algorithms, aggressive mode with PSK, no PFS, anti-replay disabled, packet lifetime on
+  FortiGate.
 
 Main validation rules:
 
@@ -56,12 +64,17 @@ Main validation rules:
   certificate on the gateway.
 - All proposals of a policy share the IKE version (IKE) or protocol (IPsec). A proposal used by a policy can't be
   deleted.
+- Compliance baselines: IPsec fields are hidden unless *IPsec* is in *Applies To* (same for OpenVPN). *Forbidden*
+  is never a valid minimum, and an allowed value can't be below the minimum status.
+- IPsec profiles: the baseline must apply to IPsec, and an IKEv1 policy needs a baseline that allows IKEv1. With
+  target platform strongSwan / FortiGate, every selected algorithm must exist on that platform (FortiGate: ESP only,
+  ML-KEM only as an additional key exchange). Policies and baselines used by a profile can't be deleted.
 
 ## Compatibility
 
 | Plugin Version | NetBox Version | Python Version |
 | --- | --- | --- |
-| 0.1.x | 4.6.x | \>= 3.12 |
+| 0.1.x – 0.2.x | 4.6.x | \>= 3.12 |
 
 The pinned combination built and deployed by this repo's CI/CD pipeline is tracked in [`versions.sh`](versions.sh).
 
@@ -129,11 +142,12 @@ stages as netbox-cve-plugin and netbox-certificate-plugin:
 5. **Test** — deploys the stack, then runs `manage.py check`, a migration drift check
    (`makemigrations netbox_vpnaas --check`), the Django test suite (`manage.py test netbox_vpnaas`), and a live HTTP
    smoke test ([`ci/scripts/smoke-test.sh`](ci/scripts/smoke-test.sh)): session login, the plugin pages (and the
-   sibling plugins' pages), and an API round trip on an IKE proposal and policy.
+   sibling plugins' pages), and an API round trip on an IKE proposal, IKE / IPsec policy, compliance baseline and
+   IPsec profile (computed compliance state).
 6. **Test Deployment** — seeds demo data through the REST API
    ([`test-deployment.py`](ci/scripts/test-deployment.py) + [`test-deployment.json`](ci/scripts/test-deployment.json)):
-   platforms, then IKE / IPsec proposals and policies (AEAD, non-AEAD, IKEv1, post-quantum, PPK), and opens every
-   plugin page.
+   platforms, then IKE / IPsec proposals and policies (AEAD, non-AEAD, IKEv1, post-quantum, PPK), compliance
+   baselines and IPsec profiles (compliant, non-compliant, not evaluated), and opens every plugin page.
 7. **Deploy** — tags the repo `v<NETBOX_VPNAAS_PLUGIN_VERSION>` if that tag doesn't exist yet.
 
 The pipeline needs the same repository Secrets and Variables as the sibling plugins; see

@@ -146,10 +146,11 @@ class HiddenFieldsMixin:
     """
     Applies hidden_fields(): clean() rejects values in hidden fields; normalize_fields() (run by clean() AND
     save(), because the REST API validates a separate copy of the instance) stores empty lists as null, hidden
-    flags as null and visible flags as their default.
+    flags as null and visible flags as their default. `visible_defaults` holds the spec default of fields that
+    are mandatory while visible but must be null while hidden (booleans default to False).
     """
 
-    boolean_defaults = {}
+    visible_defaults = {}
 
     def normalize_fields(self):
         hidden = self.hidden_fields(lambda name: getattr(self, name))
@@ -163,7 +164,9 @@ class HiddenFieldsMixin:
                         # A hidden flag carries no information: false is stored as null.
                         setattr(self, field.name, None)
                 elif value is None:
-                    setattr(self, field.name, self.boolean_defaults.get(field.name, False))
+                    setattr(self, field.name, self.visible_defaults.get(field.name, False))
+            elif field.name in self.visible_defaults and field.name not in hidden and value in (None, ''):
+                setattr(self, field.name, self.visible_defaults[field.name])
         return hidden
 
     def apply_hidden(self, v):
@@ -441,7 +444,7 @@ class IKEPolicy(OrderedProposalsMixin, HiddenFieldsMixin, VPNaaSModel):
     )
 
     url_name = 'ikepolicy'
-    boolean_defaults = {'ppk_required': True}
+    visible_defaults = {'ppk_required': True}
     clone_fields = (
         'ike_version',
         'ike_mode',
@@ -542,6 +545,14 @@ class IKEPolicy(OrderedProposalsMixin, HiddenFieldsMixin, VPNaaSModel):
         for proposal in self.proposals_for_validation():
             if proposal.ike_version != self.ike_version:
                 v.add('ike_version', f'Proposal {proposal} uses another IKE version.')
+
+        if self.pk and v1:
+            blocked = self.ipsec_profiles.exclude(compliance_baseline__isnull=True).exclude(
+                compliance_baseline__allow_ikev1=True
+            )
+            if blocked.exists():
+                names = ', '.join(sorted(str(p) for p in blocked))
+                v.add('ike_version', f'IKEv1 is not allowed by the compliance baseline of IPsec profiles: {names}.')
 
         if v.errors:
             raise ValidationError(v.errors)

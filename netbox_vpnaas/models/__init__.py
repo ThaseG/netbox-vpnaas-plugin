@@ -1,3 +1,4 @@
+from .profiles import ComplianceBaseline, IPsecProfile
 from .security import (
     IKEPolicy,
     IKEPolicyProposal,
@@ -8,10 +9,12 @@ from .security import (
 )
 
 __all__ = (
+    'ComplianceBaseline',
     'IKEPolicy',
     'IKEPolicyProposal',
     'IKEProposal',
     'IPsecPolicy',
     'IPsecPolicyProposal',
+    'IPsecProfile',
     'IPsecProposal',
 )

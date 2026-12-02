@@ -64,6 +64,19 @@
           show('encryption_algorithms', !ah);
           show('integrity_algorithms', ah || !anyAead('encryption_algorithms'));
           addkeChain(values('pfs_key_exchange_methods').length > 0);
+        } else if (el('applies_to') && el('minimum_security_status')) {
+          // Compliance Baseline
+          var appliesTo = values('applies_to');
+          var ipsec = appliesTo.indexOf('ipsec') !== -1;
+          var openvpn = appliesTo.indexOf('openvpn') !== -1;
+          var peerAuth = values('allowed_peer_auth_types');
+          ['allowed_encryption_algorithms', 'allowed_integrity_algorithms', 'allowed_prf_algorithms',
+           'allowed_key_exchange_methods', 'require_pfs', 'allow_ikev1', 'max_ike_lifetime',
+           'max_child_lifetime'].forEach(function (name) { show(name, ipsec); });
+          show('allowed_authentication_methods',
+               ipsec && (peerAuth.length === 0 || peerAuth.indexOf('certificate') !== -1));
+          ['ovpn_min_tls_version', 'ovpn_allowed_data_ciphers', 'ovpn_allowed_tls_groups',
+           'ovpn_required_wrapping', 'ovpn_max_reneg_seconds'].forEach(function (name) { show(name, openvpn); });
         }
       }
 

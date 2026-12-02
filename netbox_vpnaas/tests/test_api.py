@@ -3,9 +3,16 @@ from django.urls import reverse
 from rest_framework.test import APIClient
 from users.models import User
 
-from netbox_vpnaas.models import IKEPolicy, IKEProposal, IPsecPolicy
+from netbox_vpnaas.models import IKEPolicy, IKEProposal, IPsecPolicy, IPsecProfile
 
-from .helpers import make_ike_policy, make_ike_proposal, make_ipsec_proposal
+from .helpers import (
+    make_baseline,
+    make_ike_policy,
+    make_ike_proposal,
+    make_ipsec_policy,
+    make_ipsec_profile,
+    make_ipsec_proposal,
+)
 
 
 def api_url(name, *args):
@@ -173,3 +180,91 @@ class IPsecAPITestCase(APITestCase):
         self.assertTrue(body['is_post_quantum'])
         self.assertEqual(body['replay_window'], 1024)
         self.assertEqual(IPsecPolicy.objects.get().ordered_proposals, [esp])
+
+
+class ComplianceBaselineAPITestCase(APITestCase):
+    def test_create_with_defaults(self):
+        response = self.post(
+            'compliancebaseline',
+            {'name': 'Compliance-PQ-2026', 'applies_to': ['ipsec'], 'allowed_key_exchange_methods': [31, 36]},
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        body = response.json()
+        self.assertEqual(body['minimum_security_status']['value'], 'acceptable')
+        self.assertIs(body['require_pfs'], True)
+        self.assertIs(body['allow_ikev1'], False)
+        self.assertIsNone(body['ovpn_min_tls_version'])
+
+    def test_hidden_field_rejected(self):
+        response = self.post(
+            'compliancebaseline',
+            {'name': 'b', 'applies_to': ['openvpn'], 'allowed_encryption_algorithms': ['aes-256-gcm']},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('allowed_encryption_algorithms', response.json())
+
+    def test_filter_applies_to(self):
+        make_baseline('ipsec-only')
+        make_baseline('openvpn-only', applies_to=['openvpn'])
+        response = self.client.get(api_url('compliancebaseline-list'), {'applies_to': 'ipsec'})
+        self.assertEqual([r['name'] for r in response.json()['results']], ['ipsec-only'])
+
+
+class IPsecProfileAPITestCase(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.ike_policy = make_ike_policy('ikev2-cert-eap-pq', proposals=[make_ike_proposal('pq', addke1=[36])])
+        cls.ipsec_policy = make_ipsec_policy('child-aead-pq-1h', proposals=[make_ipsec_proposal('esp', addke1=[36])])
+        cls.baseline = make_baseline(require_post_quantum=True)
+
+    def test_create_read_only_computed(self):
+        response = self.post(
+            'ipsecprofile',
+            {
+                'name': 'IPSEC-PQ-CERT-EAP',
+                'ike_policy': self.ike_policy.pk,
+                'ipsec_policy': self.ipsec_policy.pk,
+                'compliance_baseline': self.baseline.pk,
+                'target_platform': 'strongswan',
+                'status': 'active',
+                'compliance_state': 'non-compliant',  # read-only: ignored
+                'used_by': 5,  # read-only: ignored
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        body = response.json()
+        self.assertEqual(body['compliance_state']['value'], 'compliant')
+        self.assertEqual(body['compliance_findings'], [])
+        self.assertIsNotNone(body['last_evaluated'])
+        self.assertTrue(body['is_post_quantum'])
+        self.assertEqual(body['peer_auth_type'], 'certificate')
+        self.assertFalse(body['requires_user_authentication'])
+        self.assertIsNone(body['user_auth_transport'])
+        self.assertEqual(body['used_by'], 0)
+        self.assertEqual(body['ike_policy']['id'], self.ike_policy.pk)
+
+    def test_platform_rejected(self):
+        ah = make_ipsec_proposal(
+            'ah', protocol='ah', integrity_algorithms=['hmac-sha256'], pfs_key_exchange_methods=[20]
+        )
+        child = make_ipsec_policy('child-ah', proposals=[ah])
+        response = self.post(
+            'ipsecprofile',
+            {'name': 'fg', 'ike_policy': self.ike_policy.pk, 'ipsec_policy': child.pk, 'target_platform': 'fortigate'},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('target_platform', response.json())
+        self.assertFalse(IPsecProfile.objects.exists())
+
+    def test_policy_delete_conflict(self):
+        make_ipsec_profile(ike_policy=self.ike_policy, ipsec_policy=self.ipsec_policy)
+        response = self.client.delete(api_url('ikepolicy-detail', self.ike_policy.pk))
+        self.assertEqual(response.status_code, 409)
+
+    def test_filter_compliance_state(self):
+        make_ipsec_profile(
+            'evaluated', ike_policy=self.ike_policy, ipsec_policy=self.ipsec_policy, compliance_baseline=self.baseline
+        )
+        make_ipsec_profile('plain', ike_policy=self.ike_policy, ipsec_policy=self.ipsec_policy)
+        response = self.client.get(api_url('ipsecprofile-list'), {'compliance_state': 'not-evaluated'})
+        self.assertEqual([r['name'] for r in response.json()['results']], ['plain'])

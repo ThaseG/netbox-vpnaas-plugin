@@ -2,12 +2,20 @@ from django import forms
 from django.db.models import Case, IntegerField, Value, When
 from netbox.forms import NetBoxModelBulkEditForm, NetBoxModelFilterSetForm, NetBoxModelForm
 from utilities.forms import add_blank_choice
-from utilities.forms.fields import CommentField, DynamicModelMultipleChoiceField, JSONField, TagFilterField
+from utilities.forms.fields import (
+    CommentField,
+    DynamicModelChoiceField,
+    DynamicModelMultipleChoiceField,
+    JSONField,
+    TagFilterField,
+)
 from utilities.forms.rendering import FieldSet
 
 from . import crypto
 from .choices import (
     AuthenticationMethodChoices,
+    ComplianceStateChoices,
+    ControlChannelWrappingChoices,
     EncryptionAlgorithmChoices,
     ESNChoices,
     IKEModeChoices,
@@ -15,13 +23,20 @@ from .choices import (
     IntegrityAlgorithmChoices,
     IPsecProtocolChoices,
     KeyExchangeMethodChoices,
+    OpenVpnDataCipherChoices,
     PeerAuthTypeChoices,
     PrfAlgorithmChoices,
+    ProfileStatusChoices,
+    SecurityStatusChoices,
     SignatureHashChoices,
     SignatureSchemeChoices,
+    TargetPlatformChoices,
+    TlsGroupChoices,
+    TlsVersionChoices,
     UserAuthenticationModeChoices,
+    VPNProtocolChoices,
 )
-from .models import IKEPolicy, IKEProposal, IPsecPolicy, IPsecProposal
+from .models import ComplianceBaseline, IKEPolicy, IKEProposal, IPsecPolicy, IPsecProfile, IPsecProposal
 
 ADDKE_FIELDS = [f'addke{n}' for n in crypto.ADDKE_SLOTS]
 ADDKE_OPTIONAL_FIELDS = [f'addke{n}_optional' for n in crypto.ADDKE_SLOTS]
@@ -71,6 +86,13 @@ def encryption_field(*flags, required=False):
 def ke_field(label, primary=False, required=False):
     choices = KeyExchangeMethodChoices.offered('primary') if primary else KeyExchangeMethodChoices.offered()
     return ordered_choice_field(choices, label, required=required, coerce=int)
+
+
+def multi_choice_field(choices, label, required=False, coerce=str, help_text=''):
+    """Unordered multi-choice of static values."""
+    return forms.TypedMultipleChoiceField(
+        choices=choices, coerce=coerce, required=required, label=label, help_text=help_text
+    )
 
 
 def single_choice_field(choices, label, required=False):
@@ -485,3 +507,248 @@ class IPsecPolicyFilterForm(NetBoxModelFilterSetForm):
         label='IPsec Proposal',
     )
     tag = TagFilterField(IPsecPolicy)
+
+
+#
+# Compliance Baseline
+#
+
+# Minimum security status: "forbidden" is never a valid minimum.
+MINIMUM_STATUS_CHOICES = [
+    (value, label) for value, label, _color in SecurityStatusChoices.CHOICES if value != SecurityStatusChoices.FORBIDDEN
+]
+
+
+class ComplianceBaselineForm(HiddenFieldsFormMixin, NetBoxModelForm):
+    applies_to = multi_choice_field(VPNProtocolChoices, 'Applies To', required=True)
+    minimum_security_status = forms.ChoiceField(
+        choices=MINIMUM_STATUS_CHOICES,
+        initial=SecurityStatusChoices.ACCEPTABLE,
+        label='Minimum Security Status',
+        help_text='Every selected choice must have this status or better',
+    )
+    allowed_peer_auth_types = multi_choice_field(
+        PeerAuthTypeChoices.offered(), 'Allowed Peer Authentication Types', help_text='Empty = all'
+    )
+    allowed_encryption_algorithms = multi_choice_field(
+        EncryptionAlgorithmChoices.offered(),
+        'Allowed Encryption',
+        help_text='Empty = all choices passing the minimum security status',
+    )
+    allowed_integrity_algorithms = multi_choice_field(IntegrityAlgorithmChoices.offered(), 'Allowed Integrity')
+    allowed_prf_algorithms = multi_choice_field(PrfAlgorithmChoices.offered(), 'Allowed PRF')
+    allowed_key_exchange_methods = multi_choice_field(
+        KeyExchangeMethodChoices.offered(), 'Allowed Key Exchange', coerce=int
+    )
+    allowed_authentication_methods = multi_choice_field(
+        AuthenticationMethodChoices.offered('signature'), 'Allowed Certificate Authentication Methods'
+    )
+    require_pfs = forms.BooleanField(required=False, initial=True, label='Require PFS on Child SA')
+    allow_ikev1 = forms.BooleanField(required=False, label='Allow IKEv1')
+    ovpn_min_tls_version = forms.ChoiceField(
+        choices=TlsVersionChoices,
+        required=False,
+        initial=TlsVersionChoices.TLS_1_2,
+        label='OpenVPN Min TLS Version',
+    )
+    ovpn_allowed_data_ciphers = multi_choice_field(OpenVpnDataCipherChoices.offered(), 'OpenVPN Allowed Data Ciphers')
+    ovpn_allowed_tls_groups = multi_choice_field(TlsGroupChoices.offered(), 'OpenVPN Allowed TLS Groups')
+    ovpn_required_wrapping = multi_choice_field(
+        ControlChannelWrappingChoices.offered(), 'OpenVPN Accepted Control Channel Wrapping'
+    )
+    optional = JSONField(required=False, label='Optional JSON parameters')
+    comments = CommentField()
+
+    fieldsets = (
+        FieldSet('name', 'reference', 'version', 'description', name='Compliance Baseline'),
+        FieldSet(
+            'applies_to',
+            'minimum_security_status',
+            'require_post_quantum',
+            'allowed_peer_auth_types',
+            'require_user_authentication',
+            name='Scope',
+        ),
+        FieldSet(
+            'allowed_encryption_algorithms',
+            'allowed_integrity_algorithms',
+            'allowed_prf_algorithms',
+            'allowed_key_exchange_methods',
+            'allowed_authentication_methods',
+            'require_pfs',
+            'allow_ikev1',
+            'max_ike_lifetime',
+            'max_child_lifetime',
+            name='IPsec',
+        ),
+        FieldSet(
+            'ovpn_min_tls_version',
+            'ovpn_allowed_data_ciphers',
+            'ovpn_allowed_tls_groups',
+            'ovpn_required_wrapping',
+            'ovpn_max_reneg_seconds',
+            name='OpenVPN 2.7.x',
+        ),
+        FieldSet('optional', 'tags', name='Additional'),
+    )
+
+    class Meta:
+        model = ComplianceBaseline
+        fields = (
+            'name',
+            'reference',
+            'version',
+            'applies_to',
+            'minimum_security_status',
+            'require_post_quantum',
+            'allowed_peer_auth_types',
+            'require_user_authentication',
+            'allowed_encryption_algorithms',
+            'allowed_integrity_algorithms',
+            'allowed_prf_algorithms',
+            'allowed_key_exchange_methods',
+            'allowed_authentication_methods',
+            'require_pfs',
+            'allow_ikev1',
+            'max_ike_lifetime',
+            'max_child_lifetime',
+            'ovpn_min_tls_version',
+            'ovpn_allowed_data_ciphers',
+            'ovpn_allowed_tls_groups',
+            'ovpn_required_wrapping',
+            'ovpn_max_reneg_seconds',
+            *COMMON_FIELDS,
+        )
+
+    def clean(self):
+        super().clean()
+        cleaned_data = self.cleaned_data
+        if cleaned_data.get('ovpn_min_tls_version') == '':
+            cleaned_data['ovpn_min_tls_version'] = None
+        return cleaned_data
+
+
+class ComplianceBaselineBulkEditForm(NetBoxModelBulkEditForm):
+    model = ComplianceBaseline
+    reference = forms.CharField(max_length=200, required=False, label='Reference Standard(s)')
+    version = forms.CharField(max_length=50, required=False)
+    minimum_security_status = forms.ChoiceField(
+        choices=add_blank_choice(MINIMUM_STATUS_CHOICES), required=False, label='Minimum Security Status'
+    )
+    require_post_quantum = forms.NullBooleanField(required=False, widget=forms.NullBooleanSelect, label='Require PQ')
+    description = forms.CharField(max_length=200, required=False)
+    comments = CommentField()
+
+    fieldsets = (FieldSet('reference', 'version', 'minimum_security_status', 'require_post_quantum', 'description'),)
+    nullable_fields = ('reference', 'version', 'description', 'comments')
+
+
+class ComplianceBaselineFilterForm(NetBoxModelFilterSetForm):
+    model = ComplianceBaseline
+    fieldsets = (
+        FieldSet('q', 'filter_id', 'tag'),
+        FieldSet(
+            'applies_to',
+            'minimum_security_status',
+            'require_post_quantum',
+            'require_user_authentication',
+            'allow_ikev1',
+            name='Attributes',
+        ),
+    )
+    applies_to = forms.MultipleChoiceField(choices=VPNProtocolChoices, required=False, label='Applies To')
+    minimum_security_status = forms.MultipleChoiceField(
+        choices=MINIMUM_STATUS_CHOICES, required=False, label='Minimum Security Status'
+    )
+    require_post_quantum = forms.NullBooleanField(required=False, widget=forms.NullBooleanSelect, label='Require PQ')
+    require_user_authentication = forms.NullBooleanField(
+        required=False, widget=forms.NullBooleanSelect, label='Require User Authentication'
+    )
+    allow_ikev1 = forms.NullBooleanField(required=False, widget=forms.NullBooleanSelect, label='Allow IKEv1')
+    tag = TagFilterField(ComplianceBaseline)
+
+
+#
+# IPsec Profile
+#
+
+
+class IPsecProfileForm(NetBoxModelForm):
+    ike_policy = DynamicModelChoiceField(queryset=IKEPolicy.objects.all(), label='IKE Policy')
+    ipsec_policy = DynamicModelChoiceField(queryset=IPsecPolicy.objects.all(), label='IPsec Policy')
+    compliance_baseline = DynamicModelChoiceField(
+        queryset=ComplianceBaseline.objects.filter(applies_to__contains=['ipsec']),
+        required=False,
+        label='Compliance Baseline',
+        query_params={'applies_to': 'ipsec'},
+    )
+    target_platform = forms.ChoiceField(
+        choices=TargetPlatformChoices,
+        initial=TargetPlatformChoices.GENERIC,
+        label='Target Platform',
+        help_text='strongSwan / FortiGate: every selected algorithm must be supported on that platform',
+    )
+    status = forms.ChoiceField(choices=ProfileStatusChoices, initial=ProfileStatusChoices.PLANNED)
+    optional = JSONField(required=False, label='Optional JSON parameters')
+    comments = CommentField()
+
+    fieldsets = (
+        FieldSet('name', 'status', 'target_platform', 'description', name='IPsec Profile'),
+        FieldSet('ike_policy', 'ipsec_policy', 'compliance_baseline', name='Policies'),
+        FieldSet('optional', 'tags', name='Additional'),
+    )
+
+    class Meta:
+        model = IPsecProfile
+        fields = (
+            'name',
+            'ike_policy',
+            'ipsec_policy',
+            'compliance_baseline',
+            'target_platform',
+            'status',
+            *COMMON_FIELDS,
+        )
+
+
+class IPsecProfileBulkEditForm(NetBoxModelBulkEditForm):
+    model = IPsecProfile
+    status = forms.ChoiceField(choices=add_blank_choice(ProfileStatusChoices), required=False)
+    target_platform = forms.ChoiceField(
+        choices=add_blank_choice(TargetPlatformChoices), required=False, label='Target Platform'
+    )
+    compliance_baseline = DynamicModelChoiceField(
+        queryset=ComplianceBaseline.objects.filter(applies_to__contains=['ipsec']),
+        required=False,
+        label='Compliance Baseline',
+        query_params={'applies_to': 'ipsec'},
+    )
+    description = forms.CharField(max_length=200, required=False)
+    comments = CommentField()
+
+    fieldsets = (FieldSet('status', 'target_platform', 'compliance_baseline', 'description'),)
+    nullable_fields = ('compliance_baseline', 'description', 'comments')
+
+
+class IPsecProfileFilterForm(NetBoxModelFilterSetForm):
+    model = IPsecProfile
+    fieldsets = (
+        FieldSet('q', 'filter_id', 'tag'),
+        FieldSet('status', 'target_platform', 'compliance_state', name='Attributes'),
+        FieldSet('ike_policy_id', 'ipsec_policy_id', 'compliance_baseline_id', name='Policies'),
+    )
+    status = forms.MultipleChoiceField(choices=ProfileStatusChoices, required=False)
+    target_platform = forms.MultipleChoiceField(choices=TargetPlatformChoices, required=False, label='Target Platform')
+    compliance_state = forms.MultipleChoiceField(
+        choices=ComplianceStateChoices, required=False, label='Compliance State'
+    )
+    ike_policy_id = DynamicModelMultipleChoiceField(
+        queryset=IKEPolicy.objects.all(), required=False, label='IKE Policy'
+    )
+    ipsec_policy_id = DynamicModelMultipleChoiceField(
+        queryset=IPsecPolicy.objects.all(), required=False, label='IPsec Policy'
+    )
+    compliance_baseline_id = DynamicModelMultipleChoiceField(
+        queryset=ComplianceBaseline.objects.all(), required=False, label='Compliance Baseline'
+    )
+    tag = TagFilterField(IPsecProfile)
