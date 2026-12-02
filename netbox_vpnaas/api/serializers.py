@@ -6,11 +6,15 @@ from .. import crypto
 from ..choices import (
     AuthenticationMethodChoices,
     ComplianceStateChoices,
+    EncryptionAlgorithmChoices,
     ESNChoices,
     IKEModeChoices,
     IKEVersionChoices,
+    IntegrityAlgorithmChoices,
     IPsecProtocolChoices,
+    KeyExchangeMethodChoices,
     PeerAuthTypeChoices,
+    PrfAlgorithmChoices,
     ProfileStatusChoices,
     SecurityStatusChoices,
     SignatureHashChoices,
@@ -64,8 +68,28 @@ class OrderedProposalsSerializerMixin:
 #
 
 
-class IKEProposalSerializer(NetBoxModelSerializer):
+def addke_field():
+    return ChoiceField(choices=KeyExchangeMethodChoices, required=False, allow_null=True)
+
+
+class AddKEFieldsMixin(serializers.Serializer):
+    """addke1..addke7: one key exchange method each, as {value, label} like every other choice."""
+
+    addke1 = addke_field()
+    addke2 = addke_field()
+    addke3 = addke_field()
+    addke4 = addke_field()
+    addke5 = addke_field()
+    addke6 = addke_field()
+    addke7 = addke_field()
+
+
+class IKEProposalSerializer(AddKEFieldsMixin, NetBoxModelSerializer):
     ike_version = ChoiceField(choices=IKEVersionChoices, required=False)
+    encryption_algorithm = ChoiceField(choices=EncryptionAlgorithmChoices)
+    integrity_algorithm = ChoiceField(choices=IntegrityAlgorithmChoices, required=False, allow_null=True)
+    prf_algorithm = ChoiceField(choices=PrfAlgorithmChoices, required=False, allow_null=True)
+    key_exchange_method = ChoiceField(choices=KeyExchangeMethodChoices)
     is_post_quantum = ReadOnlyBool()
     strongswan_proposal = ReadOnlyString()
     fortigate_proposal = ReadOnlyString()
@@ -76,10 +100,10 @@ class IKEProposalSerializer(NetBoxModelSerializer):
         fields = (
             *HEAD,
             'ike_version',
-            'encryption_algorithms',
-            'integrity_algorithms',
-            'prf_algorithms',
-            'key_exchange_methods',
+            'encryption_algorithm',
+            'integrity_algorithm',
+            'prf_algorithm',
+            'key_exchange_method',
             *ADDKE_FIELDS,
             'lifetime_seconds',
             'rekey_jitter_seconds',
@@ -109,6 +133,8 @@ class IKEPolicySerializer(OrderedProposalsSerializerMixin, NetBoxModelSerializer
     is_post_quantum = ReadOnlyBool()
     requires_user_authentication = ReadOnlyBool()
     user_auth_transport = ReadOnlyString()
+    strongswan_proposals = ReadOnlyString()
+    fortigate_rendering = ReadOnlyString()
     warnings = serializers.ListField(child=serializers.CharField(), read_only=True)
 
     class Meta:
@@ -130,6 +156,8 @@ class IKEPolicySerializer(OrderedProposalsSerializerMixin, NetBoxModelSerializer
             'is_post_quantum',
             'requires_user_authentication',
             'user_auth_transport',
+            'strongswan_proposals',
+            'fortigate_rendering',
             'warnings',
             *COMMON_TAIL,
         )
@@ -141,8 +169,11 @@ class IKEPolicySerializer(OrderedProposalsSerializerMixin, NetBoxModelSerializer
 #
 
 
-class IPsecProposalSerializer(NetBoxModelSerializer):
+class IPsecProposalSerializer(AddKEFieldsMixin, NetBoxModelSerializer):
     protocol = ChoiceField(choices=IPsecProtocolChoices, required=False)
+    encryption_algorithm = ChoiceField(choices=EncryptionAlgorithmChoices, required=False, allow_null=True)
+    integrity_algorithm = ChoiceField(choices=IntegrityAlgorithmChoices, required=False, allow_null=True)
+    pfs_key_exchange_method = ChoiceField(choices=KeyExchangeMethodChoices, required=False, allow_null=True)
     esn = ChoiceField(choices=ESNChoices, required=False)
     is_post_quantum = ReadOnlyBool()
     strongswan_proposal = ReadOnlyString()
@@ -154,9 +185,9 @@ class IPsecProposalSerializer(NetBoxModelSerializer):
         fields = (
             *HEAD,
             'protocol',
-            'encryption_algorithms',
-            'integrity_algorithms',
-            'pfs_key_exchange_methods',
+            'encryption_algorithm',
+            'integrity_algorithm',
+            'pfs_key_exchange_method',
             *ADDKE_FIELDS,
             'esn',
             'is_post_quantum',
@@ -176,6 +207,8 @@ class IPsecProposalSerializer(NetBoxModelSerializer):
 class IPsecPolicySerializer(OrderedProposalsSerializerMixin, NetBoxModelSerializer):
     proposals = IPsecProposalSerializer(nested=True, many=True, source='proposal_list')
     is_post_quantum = ReadOnlyBool()
+    strongswan_proposals = ReadOnlyString()
+    fortigate_rendering = ReadOnlyString()
     warnings = serializers.ListField(child=serializers.CharField(), read_only=True)
 
     class Meta:
@@ -191,6 +224,8 @@ class IPsecPolicySerializer(OrderedProposalsSerializerMixin, NetBoxModelSerializ
             'replay_window',
             'tfc_padding',
             'is_post_quantum',
+            'strongswan_proposals',
+            'fortigate_rendering',
             'warnings',
             *COMMON_TAIL,
         )

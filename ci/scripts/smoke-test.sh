@@ -100,8 +100,8 @@ done
 
 status=$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -X POST "$BASE_URL/api/plugins/vpnaas/ike-proposals/" \
   -H "$API_AUTH_HEADER" -H "Content-Type: application/json" \
-  -d '{"name": "smoke-ike-pq", "encryption_algorithms": ["aes-256-gcm"], "prf_algorithms": ["prf-hmac-sha384"],
-       "key_exchange_methods": [31], "addke1": [36]}')
+  -d '{"name": "smoke-ike-pq", "encryption_algorithm": "aes-256-gcm", "prf_algorithm": "prf-hmac-sha384",
+       "key_exchange_method": 31, "addke1": 36}')
 expect_status "POST /api/plugins/vpnaas/ike-proposals/" "$status" "201" "$RESPONSE_FILE"
 proposal_id=$(json_field "$RESPONSE_FILE" "d['id']")
 detail_url="$BASE_URL/api/plugins/vpnaas/ike-proposals/$proposal_id/"
@@ -115,7 +115,7 @@ summary=$(json_field "$RESPONSE_FILE" "d['name'], d['is_post_quantum'], d['stron
 # A hidden field (Integrity with an AEAD cipher) must be rejected (Rule 1.3).
 status=$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -X PATCH "$detail_url" \
   -H "$API_AUTH_HEADER" -H "Content-Type: application/json" \
-  -d '{"integrity_algorithms": ["hmac-sha256"]}')
+  -d '{"integrity_algorithm": "hmac-sha256"}')
 expect_status "PATCH $detail_url (hidden field)" "$status" "400" "$RESPONSE_FILE"
 
 status=$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -X PATCH "$detail_url" \
@@ -143,7 +143,7 @@ expect_status "DELETE $detail_url (still used by a policy)" "$status" "409" "$RE
 
 status=$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -X POST "$BASE_URL/api/plugins/vpnaas/ipsec-proposals/" \
   -H "$API_AUTH_HEADER" -H "Content-Type: application/json" \
-  -d '{"name": "smoke-esp", "encryption_algorithms": ["aes-256-gcm"], "pfs_key_exchange_methods": [31]}')
+  -d '{"name": "smoke-esp", "encryption_algorithm": "aes-256-gcm", "pfs_key_exchange_method": 31}')
 expect_status "POST /api/plugins/vpnaas/ipsec-proposals/" "$status" "201" "$RESPONSE_FILE"
 esp_id=$(json_field "$RESPONSE_FILE" "d['id']")
 

@@ -20,9 +20,11 @@ from .models import ComplianceBaseline, IKEPolicy, IKEProposal, IPsecPolicy, IPs
 
 
 def choice_badges(choice_set, values):
-    """Badges for an ordered list of pre-defined values, colored by security status."""
-    if not values:
+    """Badges for one pre-defined value or an ordered list of them, colored by security status."""
+    if values in (None, '', [], ()):
         return '—'
+    if not isinstance(values, (list, tuple)):
+        values = [values]
     items = []
     for value in values:
         item = choice_set.get(value)
@@ -32,7 +34,7 @@ def choice_badges(choice_set, values):
 
 
 class ChoiceArrayColumn(tables.Column):
-    """An ordered ArrayField of pre-defined values, as status-colored badges (plain labels in CSV exports)."""
+    """One pre-defined value or an ordered ArrayField of them, as status-colored badges (labels in CSV exports)."""
 
     def __init__(self, choice_set, **kwargs):
         self.choice_set = choice_set
@@ -43,7 +45,19 @@ class ChoiceArrayColumn(tables.Column):
         return choice_badges(self.choice_set, value)
 
     def value(self, value):
-        return ', '.join(self.choice_set.label(v) for v in value or ())
+        if value in (None, ''):
+            return ''
+        if not isinstance(value, (list, tuple)):
+            value = [value]
+        return ', '.join(self.choice_set.label(v) for v in value)
+
+
+class ChoiceColumn(ChoiceArrayColumn):
+    """A single pre-defined value (orderable, unlike a list)."""
+
+    def __init__(self, choice_set, **kwargs):
+        kwargs.setdefault('orderable', True)
+        super().__init__(choice_set, **kwargs)
 
 
 class ComputedColumn(tables.Column):
@@ -128,12 +142,13 @@ class OrderedProposalsColumn(tables.Column):
 class IKEProposalTable(NetBoxTable):
     name = tables.Column(linkify=True)
     ike_version = columns.ChoiceFieldColumn(verbose_name='IKE Version')
-    encryption_algorithms = ChoiceArrayColumn(EncryptionAlgorithmChoices, verbose_name='Encryption')
-    integrity_algorithms = ChoiceArrayColumn(IntegrityAlgorithmChoices, verbose_name='Integrity')
-    prf_algorithms = ChoiceArrayColumn(PrfAlgorithmChoices, verbose_name='PRF')
-    key_exchange_methods = ChoiceArrayColumn(KeyExchangeMethodChoices, verbose_name='Key Exchange')
-    addke1 = ChoiceArrayColumn(KeyExchangeMethodChoices, verbose_name='Additional KE 1')
-    addke2 = ChoiceArrayColumn(KeyExchangeMethodChoices, verbose_name='Additional KE 2')
+    encryption_algorithm = ChoiceColumn(EncryptionAlgorithmChoices, verbose_name='Encryption')
+    integrity_algorithm = ChoiceColumn(IntegrityAlgorithmChoices, verbose_name='Integrity')
+    prf_algorithm = ChoiceColumn(PrfAlgorithmChoices, verbose_name='PRF')
+    key_exchange_method = ChoiceColumn(KeyExchangeMethodChoices, verbose_name='Key Exchange')
+    addke1 = ChoiceColumn(KeyExchangeMethodChoices, verbose_name='Additional KE 1')
+    addke2 = ChoiceColumn(KeyExchangeMethodChoices, verbose_name='Additional KE 2')
+    addke3 = ChoiceColumn(KeyExchangeMethodChoices, verbose_name='Additional KE 3')
     is_post_quantum = ComputedColumn(verbose_name='Post-Quantum')
     strongswan_proposal = ComputedColumn(verbose_name='strongSwan Proposal')
     fortigate_proposal = ComputedColumn(verbose_name='FortiGate Proposal')
@@ -146,12 +161,13 @@ class IKEProposalTable(NetBoxTable):
             'id',
             'name',
             'ike_version',
-            'encryption_algorithms',
-            'integrity_algorithms',
-            'prf_algorithms',
-            'key_exchange_methods',
+            'encryption_algorithm',
+            'integrity_algorithm',
+            'prf_algorithm',
+            'key_exchange_method',
             'addke1',
             'addke2',
+            'addke3',
             'lifetime_seconds',
             'rekey_jitter_seconds',
             'is_post_quantum',
@@ -166,10 +182,10 @@ class IKEProposalTable(NetBoxTable):
         default_columns = (
             'name',
             'ike_version',
-            'encryption_algorithms',
-            'integrity_algorithms',
-            'prf_algorithms',
-            'key_exchange_methods',
+            'encryption_algorithm',
+            'integrity_algorithm',
+            'prf_algorithm',
+            'key_exchange_method',
             'addke1',
             'is_post_quantum',
         )
@@ -191,6 +207,7 @@ class IKEPolicyTable(NetBoxTable):
     is_post_quantum = ComputedColumn(verbose_name='Post-Quantum')
     requires_user_authentication = ComputedColumn(verbose_name='Requires User Auth')
     user_auth_transport = ComputedColumn(verbose_name='User Auth Transport')
+    strongswan_proposals = ComputedColumn(verbose_name='strongSwan Proposals')
     tags = columns.TagColumn(url_name='plugins:netbox_vpnaas:ikepolicy_list')
 
     class Meta(NetBoxTable.Meta):
@@ -214,6 +231,7 @@ class IKEPolicyTable(NetBoxTable):
             'is_post_quantum',
             'requires_user_authentication',
             'user_auth_transport',
+            'strongswan_proposals',
             'description',
             'comments',
             'tags',
@@ -234,11 +252,12 @@ class IKEPolicyTable(NetBoxTable):
 class IPsecProposalTable(NetBoxTable):
     name = tables.Column(linkify=True)
     protocol = columns.ChoiceFieldColumn()
-    encryption_algorithms = ChoiceArrayColumn(EncryptionAlgorithmChoices, verbose_name='Encryption')
-    integrity_algorithms = ChoiceArrayColumn(IntegrityAlgorithmChoices, verbose_name='Integrity')
-    pfs_key_exchange_methods = ChoiceArrayColumn(KeyExchangeMethodChoices, verbose_name='PFS Key Exchange')
-    addke1 = ChoiceArrayColumn(KeyExchangeMethodChoices, verbose_name='Additional KE 1')
-    addke2 = ChoiceArrayColumn(KeyExchangeMethodChoices, verbose_name='Additional KE 2')
+    encryption_algorithm = ChoiceColumn(EncryptionAlgorithmChoices, verbose_name='Encryption')
+    integrity_algorithm = ChoiceColumn(IntegrityAlgorithmChoices, verbose_name='Integrity')
+    pfs_key_exchange_method = ChoiceColumn(KeyExchangeMethodChoices, verbose_name='PFS Key Exchange')
+    addke1 = ChoiceColumn(KeyExchangeMethodChoices, verbose_name='Additional KE 1')
+    addke2 = ChoiceColumn(KeyExchangeMethodChoices, verbose_name='Additional KE 2')
+    addke3 = ChoiceColumn(KeyExchangeMethodChoices, verbose_name='Additional KE 3')
     esn = columns.ChoiceFieldColumn(verbose_name='ESN')
     is_post_quantum = ComputedColumn(verbose_name='Post-Quantum')
     strongswan_proposal = ComputedColumn(verbose_name='strongSwan Proposal')
@@ -252,11 +271,12 @@ class IPsecProposalTable(NetBoxTable):
             'id',
             'name',
             'protocol',
-            'encryption_algorithms',
-            'integrity_algorithms',
-            'pfs_key_exchange_methods',
+            'encryption_algorithm',
+            'integrity_algorithm',
+            'pfs_key_exchange_method',
             'addke1',
             'addke2',
+            'addke3',
             'esn',
             'is_post_quantum',
             'strongswan_proposal',
@@ -270,9 +290,9 @@ class IPsecProposalTable(NetBoxTable):
         default_columns = (
             'name',
             'protocol',
-            'encryption_algorithms',
-            'integrity_algorithms',
-            'pfs_key_exchange_methods',
+            'encryption_algorithm',
+            'integrity_algorithm',
+            'pfs_key_exchange_method',
             'addke1',
             'is_post_quantum',
         )
@@ -283,6 +303,7 @@ class IPsecPolicyTable(NetBoxTable):
     proposals = OrderedProposalsColumn(verbose_name='IPsec Proposals')
     strict_proposals = columns.BooleanColumn(verbose_name='Strict')
     is_post_quantum = ComputedColumn(verbose_name='Post-Quantum')
+    strongswan_proposals = ComputedColumn(verbose_name='strongSwan Proposals')
     tags = columns.TagColumn(url_name='plugins:netbox_vpnaas:ipsecpolicy_list')
 
     class Meta(NetBoxTable.Meta):
@@ -300,6 +321,7 @@ class IPsecPolicyTable(NetBoxTable):
             'replay_window',
             'tfc_padding',
             'is_post_quantum',
+            'strongswan_proposals',
             'description',
             'comments',
             'tags',

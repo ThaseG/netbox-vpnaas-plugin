@@ -23,20 +23,21 @@ class ViewsTestCase(TestCase):
             {
                 'name': 'ui-proposal',
                 'ike_version': '2',
-                'encryption_algorithms': ['chacha20-poly1305', 'aes-256-gcm'],
-                'integrity_algorithms': ['hmac-sha256'],  # hidden by the AEAD ciphers -> dropped
-                'prf_algorithms': ['prf-hmac-sha512'],
-                'key_exchange_methods': ['32', '31'],
-                'addke1': ['36'],
-                'addke3': ['37'],  # hidden while addke2 is empty -> dropped
+                'encryption_algorithm': 'chacha20-poly1305',
+                'integrity_algorithm': 'hmac-sha256',  # hidden by the AEAD cipher -> dropped
+                'prf_algorithm': 'prf-hmac-sha512',
+                'key_exchange_method': '32',
+                'addke1': '36',
+                'addke3': '37',  # hidden while addke2 is empty -> dropped
                 'lifetime_seconds': '28800',
             },
         )
         self.assertEqual(response.status_code, 302, response.content.decode()[:2000])
         proposal = IKEProposal.objects.get(name='ui-proposal')
-        self.assertEqual(proposal.encryption_algorithms, ['chacha20-poly1305', 'aes-256-gcm'])
-        self.assertEqual(proposal.key_exchange_methods, [32, 31])
-        self.assertIsNone(proposal.integrity_algorithms)
+        self.assertEqual(proposal.encryption_algorithm, 'chacha20-poly1305')
+        self.assertEqual(proposal.key_exchange_method, 32)
+        self.assertEqual(proposal.addke1, 36)
+        self.assertIsNone(proposal.integrity_algorithm)
         self.assertIsNone(proposal.addke3)
         self.assertIs(proposal.addke1_optional, False)
 
@@ -46,8 +47,8 @@ class ViewsTestCase(TestCase):
             {
                 'name': 'bad',
                 'ike_version': '2',
-                'encryption_algorithms': ['aes-256-cbc'],
-                'key_exchange_methods': ['31'],
+                'encryption_algorithm': 'aes-256-cbc',
+                'key_exchange_method': '31',
                 'lifetime_seconds': '28800',
             },
         )
@@ -56,7 +57,7 @@ class ViewsTestCase(TestCase):
 
     def test_ike_policy_keeps_proposal_order(self):
         a = make_ike_proposal('a')
-        b = make_ike_proposal('b')
+        b = make_ike_proposal('b', key_exchange_method=20)
         response = self.post(
             'ikepolicy_add',
             {
@@ -98,14 +99,31 @@ class ViewsTestCase(TestCase):
         self.assertEqual(response.status_code, 302, response.content.decode()[:2000])
         self.assertEqual(IPsecPolicy.objects.get().ordered_proposals, [esp])
 
+    def test_duplicate_combination_rerenders(self):
+        make_ike_proposal('first')
+        response = self.post(
+            'ikeproposal_add',
+            {
+                'name': 'second',
+                'ike_version': '2',
+                'encryption_algorithm': 'aes-256-gcm',
+                'prf_algorithm': 'prf-hmac-sha384',
+                'key_exchange_method': '31',
+                'lifetime_seconds': '28800',
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('already has exactly this combination', response.content.decode())
+
     def test_edit_form_renders_stored_order(self):
-        proposal = make_ike_proposal('ordered', encryption_algorithms=['chacha20-poly1305', 'aes-128-gcm'])
-        html = str(IKEProposalForm(instance=proposal)['encryption_algorithms'])
-        self.assertLess(html.index('value="chacha20-poly1305"'), html.index('value="aes-128-gcm"'))
+        proposal = make_ike_proposal('single', encryption_algorithm='chacha20-poly1305')
+        html = str(IKEProposalForm(instance=proposal)['encryption_algorithm'])
+        self.assertEqual(IKEProposalForm(instance=proposal).initial['encryption_algorithm'], 'chacha20-poly1305')
+        self.assertRegex(html, r'value="chacha20-poly1305"\s+selected')
         self.assertNotIn('3des-cbc', html)  # forbidden values are never offered
 
         a = make_ike_proposal('a')
-        b = make_ike_proposal('b')
+        b = make_ike_proposal('b', key_exchange_method=20)
         policy = make_ike_policy(proposals=[b, a])
         form = IKEPolicyForm(instance=policy)
         self.assertEqual(form.initial['proposals'], [b.pk, a.pk])
@@ -133,7 +151,7 @@ class ViewsTestCase(TestCase):
         self.assertEqual(baseline.ovpn_allowed_tls_groups, ['X25519MLKEM768'])
 
     def test_ipsec_profile_form(self):
-        ike_policy = make_ike_policy(proposals=[make_ike_proposal('p', addke1=[36])])
+        ike_policy = make_ike_policy(proposals=[make_ike_proposal('p', addke1=36)])
         child = make_ipsec_policy(proposals=[make_ipsec_proposal('esp')])
         baseline = make_baseline()
         response = self.post(

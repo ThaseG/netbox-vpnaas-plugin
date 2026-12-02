@@ -41,6 +41,16 @@ def code(value):
     return format_html('<code>{}</code>', value) if value else None
 
 
+def code_block(value):
+    """Multi-line rendering (e.g. FortiGate config lines)."""
+    return format_html('<pre class="mb-0">{}</pre>', value) if value else None
+
+
+def proposal_strings(value):
+    """Comma-separated strongSwan proposals, one per line."""
+    return format_html_join('', '<div><code>{}</code></div>', ((p,) for p in value.split(','))) if value else None
+
+
 def proposal_links(proposals):
     if not proposals:
         return None
@@ -51,8 +61,8 @@ def proposal_links(proposals):
 
 def addke_rows(instance):
     rows = []
-    for slot, (values, optional) in enumerate(instance.addke_slots(), start=1):
-        badges = choice_badges(KeyExchangeMethodChoices, values)
+    for slot, (value, optional) in enumerate(instance.addke_slots(), start=1):
+        badges = choice_badges(KeyExchangeMethodChoices, value)
         if optional:
             badges = format_html('{} <span class="badge text-bg-secondary">optional (NONE offered)</span>', badges)
         rows.append((f'Additional KE {slot}', badges))
@@ -126,10 +136,10 @@ class IKEProposalView(DetailView):
             (
                 'Transforms',
                 [
-                    ('Encryption', choice_badges(EncryptionAlgorithmChoices, obj.encryption_algorithms)),
-                    ('Integrity', choice_badges(IntegrityAlgorithmChoices, obj.integrity_algorithms)),
-                    ('PRF', choice_badges(PrfAlgorithmChoices, obj.prf_algorithms)),
-                    ('Key Exchange', choice_badges(KeyExchangeMethodChoices, obj.key_exchange_methods)),
+                    ('Encryption', choice_badges(EncryptionAlgorithmChoices, obj.encryption_algorithm)),
+                    ('Integrity', choice_badges(IntegrityAlgorithmChoices, obj.integrity_algorithm)),
+                    ('PRF', choice_badges(PrfAlgorithmChoices, obj.prf_algorithm)),
+                    ('Key Exchange', choice_badges(KeyExchangeMethodChoices, obj.key_exchange_method)),
                 ],
             ),
             ('Additional Key Exchanges (RFC 9370)', addke_rows(obj)),
@@ -209,7 +219,12 @@ class IKEPolicyView(DetailView):
             ),
             (
                 'Proposals',
-                [('IKE Proposals', proposal_links(obj.ordered_proposals)), ('Strict', yes_no(obj.strict_proposals))],
+                [
+                    ('IKE Proposals', proposal_links(obj.ordered_proposals)),
+                    ('Strict', yes_no(obj.strict_proposals)),
+                    ('strongSwan Proposals', proposal_strings(obj.strongswan_proposals)),
+                    ('FortiGate Phase 1', code_block(obj.fortigate_rendering)),
+                ],
             ),
             (
                 'Peer Authentication',
@@ -297,9 +312,9 @@ class IPsecProposalView(DetailView):
             (
                 'Transforms',
                 [
-                    ('Encryption', choice_badges(EncryptionAlgorithmChoices, obj.encryption_algorithms)),
-                    ('Integrity', choice_badges(IntegrityAlgorithmChoices, obj.integrity_algorithms)),
-                    ('PFS Key Exchange', choice_badges(KeyExchangeMethodChoices, obj.pfs_key_exchange_methods)),
+                    ('Encryption', choice_badges(EncryptionAlgorithmChoices, obj.encryption_algorithm)),
+                    ('Integrity', choice_badges(IntegrityAlgorithmChoices, obj.integrity_algorithm)),
+                    ('PFS Key Exchange', choice_badges(KeyExchangeMethodChoices, obj.pfs_key_exchange_method)),
                     ('Extended Sequence Numbers', obj.get_esn_display()),
                 ],
             ),
@@ -372,6 +387,8 @@ class IPsecPolicyView(DetailView):
                 [
                     ('IPsec Proposals', proposal_links(obj.ordered_proposals)),
                     ('Strict', yes_no(obj.strict_proposals)),
+                    ('strongSwan Proposals', proposal_strings(obj.strongswan_proposals)),
+                    ('FortiGate Phase 2', code_block(obj.fortigate_rendering)),
                 ],
             ),
             (

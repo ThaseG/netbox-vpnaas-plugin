@@ -1,13 +1,16 @@
 """
 Security section, IPsec part (security spec §2 Phase 1 – IKE, §3 Phase 2 – IPsec / Child SA).
 
+One proposal = exactly ONE combination of transforms (single values). Alternatives are further proposals, ordered
+in the IKE / IPsec policy (order = preference) — the same shape as NetBox core's proposals.
+
 Visibility rules (Rule 1.3) live in each model's `hidden_fields()`, computed from the driving field values. The
 same method serves Model.clean() (hidden fields must be empty — the API answers 400 otherwise) and the edit
 forms (which clear hidden fields before validation, see forms.py).
 """
 
 from django.contrib.postgres.fields import ArrayField
-from django.core.exceptions import ValidationError
+from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
 from django.db import models
 from utilities.serialization import serialize_object
 
@@ -29,8 +32,6 @@ from ..choices import (
     UserAuthTransportChoices,
 )
 from .base import Validator, VPNaaSModel, deprecated_labels, empty
-
-ADDKE_FIELDS = tuple(f'addke{n}' for n in crypto.ADDKE_SLOTS)
 
 # Signature schemes that need the RFC 7427 "digital signature" authentication method.
 DIGITAL_SIGNATURE_ONLY_SCHEMES = {
@@ -70,28 +71,40 @@ def ke_array(**kwargs):
     return choice_array(KeyExchangeMethodChoices, base=models.PositiveSmallIntegerField, **kwargs)
 
 
+def ke_field(verbose_name, **kwargs):
+    """One key exchange method (IANA transform ID, as in core's DHGroupChoices)."""
+    return models.PositiveSmallIntegerField(choices=KeyExchangeMethodChoices, verbose_name=verbose_name, **kwargs)
+
+
+def choice_field(choice_set, verbose_name, **kwargs):
+    return models.CharField(max_length=30, choices=choice_set, verbose_name=verbose_name, **kwargs)
+
+
 #
 # Additional key exchanges (RFC 9370) — shared by IKE and IPsec proposals
 #
 
 
 class AddKEMixin(models.Model):
-    """addke1..addke7 (ordered lists of key exchange methods) with their "optional (offer NONE)" flags."""
+    """addke1..addke7 (one key exchange method each) with their "optional (offer NONE)" flags."""
 
-    addke1 = ke_array(blank=True, null=True, verbose_name='Additional KE 1')
+    addke1 = ke_field('Additional KE 1', blank=True, null=True)
     addke1_optional = models.BooleanField(blank=True, null=True, verbose_name='ADDKE 1 optional (offer NONE)')
-    addke2 = ke_array(blank=True, null=True, verbose_name='Additional KE 2')
+    addke2 = ke_field('Additional KE 2', blank=True, null=True)
     addke2_optional = models.BooleanField(blank=True, null=True, verbose_name='ADDKE 2 optional')
-    addke3 = ke_array(blank=True, null=True, verbose_name='Additional KE 3')
+    addke3 = ke_field('Additional KE 3', blank=True, null=True)
     addke3_optional = models.BooleanField(blank=True, null=True, verbose_name='ADDKE 3 optional')
-    addke4 = ke_array(blank=True, null=True, verbose_name='Additional KE 4')
+    addke4 = ke_field('Additional KE 4', blank=True, null=True)
     addke4_optional = models.BooleanField(blank=True, null=True, verbose_name='ADDKE 4 optional')
-    addke5 = ke_array(blank=True, null=True, verbose_name='Additional KE 5')
+    addke5 = ke_field('Additional KE 5', blank=True, null=True)
     addke5_optional = models.BooleanField(blank=True, null=True, verbose_name='ADDKE 5 optional')
-    addke6 = ke_array(blank=True, null=True, verbose_name='Additional KE 6')
+    addke6 = ke_field('Additional KE 6', blank=True, null=True)
     addke6_optional = models.BooleanField(blank=True, null=True, verbose_name='ADDKE 6 optional')
-    addke7 = ke_array(blank=True, null=True, verbose_name='Additional KE 7')
+    addke7 = ke_field('Additional KE 7', blank=True, null=True)
     addke7_optional = models.BooleanField(blank=True, null=True, verbose_name='ADDKE 7 optional')
+
+    # Fields that make up "the combination" (unique per model, the name aside).
+    combination_fields = ()
 
     class Meta:
         abstract = True
@@ -100,7 +113,7 @@ class AddKEMixin(models.Model):
     def addke_hidden(cls, get, first_slot_reason):
         """
         Visibility of the ADDKE chain: addke1 is visible only when `first_slot_reason` is None, addkeN only when
-        addke(N-1) is not empty, and addkeN_optional only when addkeN is not empty.
+        addke(N-1) is set, and addkeN_optional only when addkeN is set.
         """
         hidden = {}
         reason = first_slot_reason
@@ -117,29 +130,50 @@ class AddKEMixin(models.Model):
         return hidden
 
     def addke_slots(self):
-        """[(values, optional), ...] for every non-empty slot, slot 1 first."""
+        """[(value, optional), ...] for every set slot, slot 1 first."""
         slots = []
         for n in crypto.ADDKE_SLOTS:
-            values = getattr(self, f'addke{n}')
-            if empty(values):
+            value = getattr(self, f'addke{n}')
+            if empty(value):
                 break
-            slots.append((list(values), bool(getattr(self, f'addke{n}_optional'))))
+            slots.append((value, bool(getattr(self, f'addke{n}_optional'))))
         return slots
 
     def all_addke_values(self):
-        return [value for values, _optional in self.addke_slots() for value in values]
+        return [value for value, _optional in self.addke_slots()]
+
+    def crypto_addke(self):
+        """The ADDKE slots in the (values, optional) shape of crypto.strongswan_proposal()."""
+        return [([value], optional) for value, optional in self.addke_slots()]
 
     def clean_addke(self, v, primary_field):
-        """Every ADDKE value must be unique across the primary list and all slots."""
-        used = set(getattr(self, primary_field) or [])
+        """A key exchange method is used at most once across the primary / PFS group and all ADDKE slots."""
+        used = set(crypto.one(getattr(self, primary_field)))
         for n in crypto.ADDKE_SLOTS:
             name = f'addke{n}'
-            values = getattr(self, name) or []
-            v.choices(name, KeyExchangeMethodChoices, values)
-            for value in values:
-                if value in used:
-                    v.add(name, f'{KeyExchangeMethodChoices.label(value)} is already used in another key exchange.')
-                used.add(value)
+            value = getattr(self, name)
+            if empty(value):
+                continue
+            v.choices(name, KeyExchangeMethodChoices, value)
+            if value in used:
+                v.add(name, f'{KeyExchangeMethodChoices.label(value)} is already used in another key exchange.')
+            used.add(value)
+
+    def clean_unique_combination(self, v):
+        """Two proposals may not differ only by name (security spec §2 / §3)."""
+        duplicates = type(self).objects.filter(**{name: getattr(self, name) for name in self.combination_fields})
+        if self.pk:
+            duplicates = duplicates.exclude(pk=self.pk)
+        duplicate = duplicates.first()
+        if duplicate is not None:
+            v.add(NON_FIELD_ERRORS, f'Proposal {duplicate} already has exactly this combination.')
+
+    def fortigate_item(self, primary):
+        """This proposal for crypto.fortigate_rendering() / fortigate_widening()."""
+        return {'pair': self.fortigate_proposal, 'ke': primary, 'addke': self.all_addke_values()}
+
+
+ADDKE_COMBINATION_FIELDS = tuple(name for n in crypto.ADDKE_SLOTS for name in (f'addke{n}', f'addke{n}_optional'))
 
 
 class HiddenFieldsMixin:
@@ -191,27 +225,35 @@ class HiddenFieldsMixin:
 
 
 class IKEProposal(HiddenFieldsMixin, AddKEMixin, VPNaaSModel):
-    """One IKE SA proposal with LISTS of transforms (order = preference)."""
+    """One IKE SA proposal: exactly one combination of transforms."""
 
     ike_version = models.PositiveSmallIntegerField(
         choices=IKEVersionChoices,
         default=IKEVersionChoices.VERSION_2,
         verbose_name='IKE Version',
     )
-    encryption_algorithms = choice_array(EncryptionAlgorithmChoices, verbose_name='Encryption')
-    integrity_algorithms = choice_array(IntegrityAlgorithmChoices, blank=True, null=True, verbose_name='Integrity')
-    prf_algorithms = choice_array(PrfAlgorithmChoices, blank=True, null=True, verbose_name='PRF')
-    key_exchange_methods = ke_array(verbose_name='Key Exchange (primary / DH group)')
+    encryption_algorithm = choice_field(EncryptionAlgorithmChoices, 'Encryption')
+    integrity_algorithm = choice_field(IntegrityAlgorithmChoices, 'Integrity', blank=True, null=True)
+    prf_algorithm = choice_field(PrfAlgorithmChoices, 'PRF', blank=True, null=True)
+    key_exchange_method = ke_field('Key Exchange (primary / DH group)')
     lifetime_seconds = models.PositiveIntegerField(default=28800, verbose_name='IKE SA Lifetime (s)')
     rekey_jitter_seconds = models.PositiveIntegerField(blank=True, null=True, verbose_name='Rekey Jitter (s)')
 
     url_name = 'ikeproposal'
+    combination_fields = (
+        'ike_version',
+        'encryption_algorithm',
+        'integrity_algorithm',
+        'prf_algorithm',
+        'key_exchange_method',
+        *ADDKE_COMBINATION_FIELDS,
+    )
     clone_fields = (
         'ike_version',
-        'encryption_algorithms',
-        'integrity_algorithms',
-        'prf_algorithms',
-        'key_exchange_methods',
+        'encryption_algorithm',
+        'integrity_algorithm',
+        'prf_algorithm',
+        'key_exchange_method',
         'lifetime_seconds',
         'rekey_jitter_seconds',
     )
@@ -224,10 +266,10 @@ class IKEProposal(HiddenFieldsMixin, AddKEMixin, VPNaaSModel):
     def hidden_fields(cls, get):
         hidden = {}
         v1 = get('ike_version') == IKEVersionChoices.VERSION_1
-        if crypto.any_aead(get('encryption_algorithms')):
-            hidden['integrity_algorithms'] = 'the selected encryption is AEAD'
+        if crypto.is_aead(get('encryption_algorithm')):
+            hidden['integrity_algorithm'] = 'the selected encryption is AEAD'
         if v1:
-            hidden['prf_algorithms'] = 'the IKE version is IKEv1'
+            hidden['prf_algorithm'] = 'the IKE version is IKEv1'
         hidden.update(cls.addke_hidden(get, 'the IKE version is IKEv1' if v1 else None))
         return hidden
 
@@ -236,43 +278,41 @@ class IKEProposal(HiddenFieldsMixin, AddKEMixin, VPNaaSModel):
         v = Validator()
         hidden = self.apply_hidden(v)
         v1 = self.ike_version == IKEVersionChoices.VERSION_1
-        enc = self.encryption_algorithms or []
 
-        v.require('encryption_algorithms', enc)
+        v.require('encryption_algorithm', self.encryption_algorithm)
         if v1:
-            v.choices('encryption_algorithms', EncryptionAlgorithmChoices, enc, 'ike', 'ikev1', flag_reason=' (IKEv1)')
-        else:
-            v.choices('encryption_algorithms', EncryptionAlgorithmChoices, enc, 'ike', flag_reason=' (IKE)')
-        if crypto.any_aead(enc) and not crypto.all_aead(enc):
-            v.add(
-                'encryption_algorithms',
-                'Mix of AEAD and non-AEAD ciphers is not possible in one proposal — create two proposals.',
+            v.choices(
+                'encryption_algorithm',
+                EncryptionAlgorithmChoices,
+                self.encryption_algorithm,
+                'ike',
+                'ikev1',
+                flag_reason=' (IKEv1)',
             )
+        else:
+            v.choices(
+                'encryption_algorithm',
+                EncryptionAlgorithmChoices,
+                self.encryption_algorithm,
+                'ike',
+                flag_reason=' (IKE)',
+            )
+        if 'integrity_algorithm' not in hidden:
+            v.require('integrity_algorithm', self.integrity_algorithm)
+            v.choices('integrity_algorithm', IntegrityAlgorithmChoices, self.integrity_algorithm, 'ike')
+        if 'prf_algorithm' not in hidden:
+            v.require('prf_algorithm', self.prf_algorithm)
+            v.choices('prf_algorithm', PrfAlgorithmChoices, self.prf_algorithm)
 
-        if 'integrity_algorithms' not in hidden:
-            v.require('integrity_algorithms', self.integrity_algorithms)
-            v.choices('integrity_algorithms', IntegrityAlgorithmChoices, self.integrity_algorithms, 'ike')
-        if 'prf_algorithms' not in hidden:
-            v.require('prf_algorithms', self.prf_algorithms)
-            v.choices('prf_algorithms', PrfAlgorithmChoices, self.prf_algorithms)
-
-        v.require('key_exchange_methods', self.key_exchange_methods)
+        v.require('key_exchange_method', self.key_exchange_method)
         v.choices(
-            'key_exchange_methods',
+            'key_exchange_method',
             KeyExchangeMethodChoices,
-            self.key_exchange_methods,
+            self.key_exchange_method,
             'primary',
             flag_reason=' as primary key exchange',
         )
-        self.clean_addke(v, 'key_exchange_methods')
-
-        if v1:
-            reason = 'with IKEv1'
-            v.max_items('encryption_algorithms', enc, 1, reason)
-            v.max_items('integrity_algorithms', self.integrity_algorithms, 1, reason)
-            v.max_items('key_exchange_methods', self.key_exchange_methods, 1, reason)
-            if crypto.any_aead(enc):
-                v.add('encryption_algorithms', 'AEAD ciphers are not possible with IKEv1.')
+        self.clean_addke(v, 'key_exchange_method')
 
         if not self.lifetime_seconds:
             v.add('lifetime_seconds', 'Must be greater than 0.')
@@ -283,39 +323,45 @@ class IKEProposal(HiddenFieldsMixin, AddKEMixin, VPNaaSModel):
                 names = ', '.join(sorted(p.name for p in other))
                 v.add('ike_version', f'Used by IKE policies with another IKE version: {names}.')
 
+        if not v.errors:
+            self.clean_unique_combination(v)
         if v.errors:
             raise ValidationError(v.errors)
 
     @property
+    def fortigate_primary(self):
+        return self.key_exchange_method
+
+    @property
     def is_post_quantum(self):
-        return crypto.has_pq(self.key_exchange_methods, self.all_addke_values())
+        return crypto.has_pq(crypto.one(self.key_exchange_method), self.all_addke_values())
 
     @property
     def strongswan_proposal(self):
         return crypto.strongswan_proposal(
-            encryption=self.encryption_algorithms,
-            integrity=self.integrity_algorithms,
-            prf=self.prf_algorithms,
-            key_exchange=self.key_exchange_methods,
-            addke=self.addke_slots(),
+            encryption=crypto.one(self.encryption_algorithm),
+            integrity=crypto.one(self.integrity_algorithm),
+            prf=crypto.one(self.prf_algorithm),
+            key_exchange=crypto.one(self.key_exchange_method),
+            addke=self.crypto_addke(),
         )
 
     @property
     def fortigate_proposal(self):
         return crypto.fortigate_proposal(
-            encryption=self.encryption_algorithms,
-            integrity=self.integrity_algorithms,
-            prf=self.prf_algorithms,
+            encryption=crypto.one(self.encryption_algorithm),
+            integrity=crypto.one(self.integrity_algorithm),
+            prf=crypto.one(self.prf_algorithm),
         )
 
     @property
     def warnings(self):
         labels = deprecated_labels(
             [
-                (EncryptionAlgorithmChoices, self.encryption_algorithms),
-                (IntegrityAlgorithmChoices, self.integrity_algorithms),
-                (PrfAlgorithmChoices, self.prf_algorithms),
-                (KeyExchangeMethodChoices, self.key_exchange_methods),
+                (EncryptionAlgorithmChoices, self.encryption_algorithm),
+                (IntegrityAlgorithmChoices, self.integrity_algorithm),
+                (PrfAlgorithmChoices, self.prf_algorithm),
+                (KeyExchangeMethodChoices, self.key_exchange_method),
                 (KeyExchangeMethodChoices, self.all_addke_values()),
             ]
         )
@@ -368,6 +414,33 @@ class OrderedProposalsMixin:
     @proposal_list.setter
     def proposal_list(self, proposals):
         self._pending_proposals = list(proposals) if proposals is not None else None
+
+    # --- Renderings over the ordered proposals ---
+
+    fortigate_phase2 = False
+
+    @property
+    def strongswan_proposals(self):
+        """The proposals' strongSwan strings in preference order (None when one isn't supported there)."""
+        rendered = [p.strongswan_proposal for p in self.get_ordered_proposals()]
+        return ','.join(rendered) if rendered and None not in rendered else None
+
+    def fortigate_items(self):
+        """None when a proposal can't be rendered on FortiGate (the profile's platform check names it)."""
+        items = [p.fortigate_item(p.fortigate_primary) for p in self.get_ordered_proposals()]
+        if not items or any(item['pair'] is None for item in items):
+            return None
+        return items
+
+    @property
+    def fortigate_rendering(self):
+        items = self.fortigate_items()
+        return crypto.fortigate_rendering(items, phase2=self.fortigate_phase2) if items else None
+
+    @property
+    def fortigate_widening(self):
+        items = self.fortigate_items()
+        return crypto.fortigate_widening(items, phase2=self.fortigate_phase2) if items else []
 
 
 class IKEPolicy(OrderedProposalsMixin, HiddenFieldsMixin, VPNaaSModel):
@@ -625,14 +698,16 @@ class IKEPolicyProposal(models.Model):
 
 
 class IPsecProposal(HiddenFieldsMixin, AddKEMixin, VPNaaSModel):
+    """One Child SA proposal: exactly one combination of transforms."""
+
     protocol = models.CharField(
         max_length=10,
         choices=IPsecProtocolChoices,
         default=IPsecProtocolChoices.ESP,
     )
-    encryption_algorithms = choice_array(EncryptionAlgorithmChoices, blank=True, null=True, verbose_name='Encryption')
-    integrity_algorithms = choice_array(IntegrityAlgorithmChoices, blank=True, null=True, verbose_name='Integrity')
-    pfs_key_exchange_methods = ke_array(blank=True, null=True, verbose_name='PFS Key Exchange')
+    encryption_algorithm = choice_field(EncryptionAlgorithmChoices, 'Encryption', blank=True, null=True)
+    integrity_algorithm = choice_field(IntegrityAlgorithmChoices, 'Integrity', blank=True, null=True)
+    pfs_key_exchange_method = ke_field('PFS Key Exchange', blank=True, null=True)
     esn = models.CharField(
         max_length=10,
         choices=ESNChoices,
@@ -641,7 +716,15 @@ class IPsecProposal(HiddenFieldsMixin, AddKEMixin, VPNaaSModel):
     )
 
     url_name = 'ipsecproposal'
-    clone_fields = ('protocol', 'encryption_algorithms', 'integrity_algorithms', 'pfs_key_exchange_methods', 'esn')
+    combination_fields = (
+        'protocol',
+        'encryption_algorithm',
+        'integrity_algorithm',
+        'pfs_key_exchange_method',
+        *ADDKE_COMBINATION_FIELDS,
+        'esn',
+    )
+    clone_fields = ('protocol', 'encryption_algorithm', 'integrity_algorithm', 'pfs_key_exchange_method', 'esn')
 
     class Meta(VPNaaSModel.Meta):
         verbose_name = 'IPsec Proposal'
@@ -650,12 +733,11 @@ class IPsecProposal(HiddenFieldsMixin, AddKEMixin, VPNaaSModel):
     @classmethod
     def hidden_fields(cls, get):
         hidden = {}
-        ah = get('protocol') == IPsecProtocolChoices.AH
-        if ah:
-            hidden['encryption_algorithms'] = 'the protocol is AH'
-        elif crypto.any_aead(get('encryption_algorithms')):
-            hidden['integrity_algorithms'] = 'the selected encryption is AEAD'
-        first = 'PFS Key Exchange is empty' if empty(get('pfs_key_exchange_methods')) else None
+        if get('protocol') == IPsecProtocolChoices.AH:
+            hidden['encryption_algorithm'] = 'the protocol is AH'
+        elif crypto.is_aead(get('encryption_algorithm')):
+            hidden['integrity_algorithm'] = 'the selected encryption is AEAD'
+        first = 'PFS Key Exchange is empty' if empty(get('pfs_key_exchange_method')) else None
         hidden.update(cls.addke_hidden(get, first))
         return hidden
 
@@ -663,30 +745,28 @@ class IPsecProposal(HiddenFieldsMixin, AddKEMixin, VPNaaSModel):
         super().clean()
         v = Validator()
         hidden = self.apply_hidden(v)
-        enc = self.encryption_algorithms or []
 
-        if 'encryption_algorithms' not in hidden:
-            v.require('encryption_algorithms', enc)
-            v.choices('encryption_algorithms', EncryptionAlgorithmChoices, enc, 'esp', flag_reason=' (ESP)')
-            if crypto.any_aead(enc) and not crypto.all_aead(enc):
-                v.add(
-                    'encryption_algorithms',
-                    'Mix of AEAD and non-AEAD ciphers is not possible in one proposal — create two proposals.',
-                )
-        if 'integrity_algorithms' not in hidden:
-            v.require('integrity_algorithms', self.integrity_algorithms)
-            v.choices('integrity_algorithms', IntegrityAlgorithmChoices, self.integrity_algorithms, 'esp')
-        if EncryptionAlgorithmChoices.NULL in enc and empty(self.integrity_algorithms):
-            v.add('integrity_algorithms', 'ESP-NULL without integrity is not possible.')
+        if 'encryption_algorithm' not in hidden:
+            v.require('encryption_algorithm', self.encryption_algorithm)
+            v.choices(
+                'encryption_algorithm',
+                EncryptionAlgorithmChoices,
+                self.encryption_algorithm,
+                'esp',
+                flag_reason=' (ESP)',
+            )
+        if 'integrity_algorithm' not in hidden:
+            v.require('integrity_algorithm', self.integrity_algorithm)
+            v.choices('integrity_algorithm', IntegrityAlgorithmChoices, self.integrity_algorithm, 'esp')
 
         v.choices(
-            'pfs_key_exchange_methods',
+            'pfs_key_exchange_method',
             KeyExchangeMethodChoices,
-            self.pfs_key_exchange_methods,
+            self.pfs_key_exchange_method,
             'primary',
             flag_reason=' as PFS group',
         )
-        self.clean_addke(v, 'pfs_key_exchange_methods')
+        self.clean_addke(v, 'pfs_key_exchange_method')
 
         if self.pk and self.protocol:
             for policy in self.ipsec_policies.all():
@@ -694,24 +774,30 @@ class IPsecProposal(HiddenFieldsMixin, AddKEMixin, VPNaaSModel):
                 if others:
                     v.add('protocol', f'IPsec policy {policy} mixes protocols with this change.')
 
+        if not v.errors:
+            self.clean_unique_combination(v)
         if v.errors:
             raise ValidationError(v.errors)
 
     @property
+    def fortigate_primary(self):
+        return self.pfs_key_exchange_method
+
+    @property
     def is_post_quantum(self):
-        return crypto.has_pq(self.pfs_key_exchange_methods, self.all_addke_values())
+        return crypto.has_pq(crypto.one(self.pfs_key_exchange_method), self.all_addke_values())
 
     @property
     def has_pfs(self):
-        return not empty(self.pfs_key_exchange_methods)
+        return not empty(self.pfs_key_exchange_method)
 
     @property
     def strongswan_proposal(self):
         return crypto.strongswan_proposal(
-            encryption=self.encryption_algorithms,
-            integrity=self.integrity_algorithms,
-            key_exchange=self.pfs_key_exchange_methods,
-            addke=self.addke_slots(),
+            encryption=crypto.one(self.encryption_algorithm),
+            integrity=crypto.one(self.integrity_algorithm),
+            key_exchange=crypto.one(self.pfs_key_exchange_method),
+            addke=self.crypto_addke(),
             esn=self.esn,
         )
 
@@ -719,15 +805,17 @@ class IPsecProposal(HiddenFieldsMixin, AddKEMixin, VPNaaSModel):
     def fortigate_proposal(self):
         if self.protocol == IPsecProtocolChoices.AH:
             return None  # FortiGate supports ESP only
-        return crypto.fortigate_proposal(encryption=self.encryption_algorithms, integrity=self.integrity_algorithms)
+        return crypto.fortigate_proposal(
+            encryption=crypto.one(self.encryption_algorithm), integrity=crypto.one(self.integrity_algorithm)
+        )
 
     @property
     def warnings(self):
         labels = deprecated_labels(
             [
-                (EncryptionAlgorithmChoices, self.encryption_algorithms),
-                (IntegrityAlgorithmChoices, self.integrity_algorithms),
-                (KeyExchangeMethodChoices, self.pfs_key_exchange_methods),
+                (EncryptionAlgorithmChoices, self.encryption_algorithm),
+                (IntegrityAlgorithmChoices, self.integrity_algorithm),
+                (KeyExchangeMethodChoices, self.pfs_key_exchange_method),
                 (KeyExchangeMethodChoices, self.all_addke_values()),
             ]
         )
@@ -774,6 +862,7 @@ class IPsecPolicy(OrderedProposalsMixin, VPNaaSModel):
     )
 
     url_name = 'ipsecpolicy'
+    fortigate_phase2 = True
     clone_fields = (
         'strict_proposals',
         'lifetime_seconds',

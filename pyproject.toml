@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "netbox-vpnaas-plugin"
 # Kept in sync with NETBOX_VPNAAS_PLUGIN_VERSION in versions.sh — the
 # Code-Review stage of ci-cd.yml fails the build if these two drift apart.
-version = "0.2.0"
+version = "0.3.0"
 description = "VPN as a Service for NetBox: reusable IPsec / OpenVPN security profiles, AAA, connection profiles and VPN services."
 readme = "README.md"
 requires-python = ">=3.12"

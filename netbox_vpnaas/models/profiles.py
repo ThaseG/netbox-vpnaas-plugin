@@ -58,6 +58,8 @@ OPENVPN_BASELINE_FIELDS = (
     'ovpn_max_reneg_seconds',
 )
 
+WIDENING_SHOWN = 10
+
 PLATFORM_LABELS = dict((value, label) for value, label in TargetPlatformChoices.CHOICES)
 
 
@@ -266,15 +268,15 @@ def platform_issues(platform, ike_policy, ipsec_policy):
             check(
                 owner,
                 [
-                    (EncryptionAlgorithmChoices, proposal.encryption_algorithms),
-                    (IntegrityAlgorithmChoices, proposal.integrity_algorithms),
-                    (PrfAlgorithmChoices, proposal.prf_algorithms),
-                    (KeyExchangeMethodChoices, proposal.key_exchange_methods),
+                    (EncryptionAlgorithmChoices, crypto.one(proposal.encryption_algorithm)),
+                    (IntegrityAlgorithmChoices, crypto.one(proposal.integrity_algorithm)),
+                    (PrfAlgorithmChoices, crypto.one(proposal.prf_algorithm)),
+                    (KeyExchangeMethodChoices, crypto.one(proposal.key_exchange_method)),
                     (KeyExchangeMethodChoices, proposal.all_addke_values()),
                 ],
             )
             if fortigate:
-                issues.extend(primary_addke_only(owner, proposal.key_exchange_methods, on))
+                issues.extend(primary_addke_only(owner, crypto.one(proposal.key_exchange_method), on))
     if ipsec_policy is not None:
         for proposal in ipsec_policy.proposals_for_validation():
             owner = f"IPsec proposal '{proposal}'"
@@ -283,14 +285,14 @@ def platform_issues(platform, ike_policy, ipsec_policy):
             check(
                 owner,
                 [
-                    (EncryptionAlgorithmChoices, proposal.encryption_algorithms),
-                    (IntegrityAlgorithmChoices, proposal.integrity_algorithms),
-                    (KeyExchangeMethodChoices, proposal.pfs_key_exchange_methods),
+                    (EncryptionAlgorithmChoices, crypto.one(proposal.encryption_algorithm)),
+                    (IntegrityAlgorithmChoices, crypto.one(proposal.integrity_algorithm)),
+                    (KeyExchangeMethodChoices, crypto.one(proposal.pfs_key_exchange_method)),
                     (KeyExchangeMethodChoices, proposal.all_addke_values()),
                 ],
             )
             if fortigate:
-                issues.extend(primary_addke_only(owner, proposal.pfs_key_exchange_methods, on))
+                issues.extend(primary_addke_only(owner, crypto.one(proposal.pfs_key_exchange_method), on))
     return issues
 
 
@@ -426,8 +428,18 @@ class IPsecProfile(VPNaaSModel):
     @property
     def warnings(self):
         warnings = platform_issues(self.target_platform, self.ike_policy, self.ipsec_policy)
-        if self.target_platform == TargetPlatformChoices.FORTIGATE and self.ipsec_policy.lifetime_packets:
-            warnings.append('Child SA lifetime (packets) is ignored on FortiGate.')
+        if self.target_platform == TargetPlatformChoices.FORTIGATE:
+            if self.ipsec_policy.lifetime_packets:
+                warnings.append('Child SA lifetime (packets) is ignored on FortiGate.')
+            for kind, policy in (('IKE', self.ike_policy), ('IPsec', self.ipsec_policy)):
+                extras = policy.fortigate_widening
+                if extras:
+                    shown = '; '.join(extras[:WIDENING_SHOWN])
+                    more = f' (and {len(extras) - WIDENING_SHOWN} more)' if len(extras) > WIDENING_SHOWN else ''
+                    warnings.append(
+                        f"FortiGate also accepts combinations that no proposal of {kind} policy '{policy}' lists "
+                        f'(one proposal list and one group list per phase): {shown}{more}.'
+                    )
         return warnings
 
 
@@ -485,10 +497,10 @@ class ComplianceCheck:
             owner = f"IKE proposal '{proposal}'"
             self.algorithms(
                 owner,
-                encryption=proposal.encryption_algorithms,
-                integrity=proposal.integrity_algorithms,
-                prf=proposal.prf_algorithms,
-                key_exchange=list(proposal.key_exchange_methods or []) + proposal.all_addke_values(),
+                encryption=proposal.encryption_algorithm,
+                integrity=proposal.integrity_algorithm,
+                prf=proposal.prf_algorithm,
+                key_exchange=crypto.one(proposal.key_exchange_method) + proposal.all_addke_values(),
             )
             if b.max_ike_lifetime and proposal.lifetime_seconds > b.max_ike_lifetime:
                 self.findings.append(
@@ -506,11 +518,11 @@ class ComplianceCheck:
             owner = f"IPsec proposal '{proposal}'"
             self.algorithms(
                 owner,
-                encryption=proposal.encryption_algorithms,
-                integrity=proposal.integrity_algorithms,
-                key_exchange=list(proposal.pfs_key_exchange_methods or []) + proposal.all_addke_values(),
+                encryption=proposal.encryption_algorithm,
+                integrity=proposal.integrity_algorithm,
+                key_exchange=crypto.one(proposal.pfs_key_exchange_method) + proposal.all_addke_values(),
             )
-            if b.require_pfs and empty(proposal.pfs_key_exchange_methods):
+            if b.require_pfs and empty(proposal.pfs_key_exchange_method):
                 self.findings.append(f'{owner} has no PFS key exchange, which the baseline requires.')
         return self.findings
 

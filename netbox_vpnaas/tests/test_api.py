@@ -35,38 +35,66 @@ class IKEProposalAPITestCase(APITestCase):
             {
                 'name': 'ike-aes256gcm-prfsha384-x25519-mlkem768',
                 'ike_version': 2,
-                'encryption_algorithms': ['aes-256-gcm', 'chacha20-poly1305'],
-                'prf_algorithms': ['prf-hmac-sha384'],
-                'key_exchange_methods': [31, 20],
-                'addke1': [36],
+                'encryption_algorithm': 'aes-256-gcm',
+                'prf_algorithm': 'prf-hmac-sha384',
+                'key_exchange_method': 31,
+                'addke1': 36,
                 'optional': {'source': 'ci'},
             },
         )
         self.assertEqual(response.status_code, 201, response.content)
         body = response.json()
         self.assertEqual(body['ike_version']['value'], 2)
-        self.assertEqual(body['encryption_algorithms'], ['aes-256-gcm', 'chacha20-poly1305'])  # order kept
-        self.assertEqual(body['key_exchange_methods'], [31, 20])
+        self.assertEqual(body['encryption_algorithm']['value'], 'aes-256-gcm')
+        self.assertEqual(body['key_exchange_method'], {'value': 31, 'label': 'Group 31 (Curve25519)'})
+        self.assertEqual(body['addke1']['value'], 36)
+        self.assertIsNone(body['addke2'])
         self.assertTrue(body['is_post_quantum'])
-        self.assertEqual(
-            body['strongswan_proposal'], 'aes256gcm16-chacha20poly1305-prfsha384-x25519-ecp384-ke1_mlkem768'
-        )
+        self.assertEqual(body['strongswan_proposal'], 'aes256gcm16-prfsha384-x25519-ke1_mlkem768')
         self.assertIs(body['addke1_optional'], False)
-        self.assertIsNone(body['integrity_algorithms'])
+        self.assertIsNone(body['integrity_algorithm'])
+
+    def test_list_rejected(self):
+        """One proposal = one combination: lists are not accepted any more."""
+        response = self.post(
+            'ikeproposal',
+            {
+                'name': 'list',
+                'encryption_algorithm': ['aes-256-gcm', 'aes-128-gcm'],
+                'prf_algorithm': 'prf-hmac-sha384',
+                'key_exchange_method': 31,
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('encryption_algorithm', response.json())
+
+    def test_duplicate_combination_rejected(self):
+        make_ike_proposal('first')
+        response = self.post(
+            'ikeproposal',
+            {
+                'name': 'second',
+                'encryption_algorithm': 'aes-256-gcm',
+                'prf_algorithm': 'prf-hmac-sha384',
+                'key_exchange_method': 31,
+            },
+        )
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn('first', str(response.json()))
 
     def test_hidden_field_rejected(self):
         response = self.post(
             'ikeproposal',
             {
                 'name': 'bad',
-                'encryption_algorithms': ['aes-256-gcm'],
-                'integrity_algorithms': ['hmac-sha256'],
-                'prf_algorithms': ['prf-hmac-sha384'],
-                'key_exchange_methods': [31],
+                'encryption_algorithm': 'aes-256-gcm',
+                'integrity_algorithm': 'hmac-sha256',
+                'prf_algorithm': 'prf-hmac-sha384',
+                'key_exchange_method': 31,
             },
         )
         self.assertEqual(response.status_code, 400)
-        self.assertIn('integrity_algorithms', response.json())
+        self.assertIn('integrity_algorithm', response.json())
         self.assertFalse(IKEProposal.objects.exists())
 
     def test_forbidden_rejected(self):
@@ -74,21 +102,21 @@ class IKEProposalAPITestCase(APITestCase):
             'ikeproposal',
             {
                 'name': 'legacy',
-                'encryption_algorithms': ['3des-cbc'],
-                'integrity_algorithms': ['hmac-sha1'],
-                'prf_algorithms': ['prf-hmac-sha1'],
-                'key_exchange_methods': [2],
+                'encryption_algorithm': '3des-cbc',
+                'integrity_algorithm': 'hmac-sha1',
+                'prf_algorithm': 'prf-hmac-sha1',
+                'key_exchange_method': 2,
             },
         )
         self.assertEqual(response.status_code, 400)
         self.assertEqual(
-            set(response.json()) & {'encryption_algorithms', 'key_exchange_methods'},
-            {'encryption_algorithms', 'key_exchange_methods'},
+            set(response.json()) & {'encryption_algorithm', 'key_exchange_method'},
+            {'encryption_algorithm', 'key_exchange_method'},
         )
 
     def test_filter(self):
         make_ike_proposal('gcm')
-        make_ike_proposal('cbc', encryption_algorithms=['aes-256-cbc'], integrity_algorithms=['hmac-sha256'])
+        make_ike_proposal('cbc', encryption_algorithm='aes-256-cbc', integrity_algorithm='hmac-sha256')
         response = self.client.get(api_url('ikeproposal-list'), {'encryption_algorithm': 'aes-256-cbc'})
         self.assertEqual([r['name'] for r in response.json()['results']], ['cbc'])
 
@@ -97,7 +125,7 @@ class IKEPolicyAPITestCase(APITestCase):
     @classmethod
     def setUpTestData(cls):
         cls.a = make_ike_proposal('a')
-        cls.b = make_ike_proposal('b', addke1=[36])
+        cls.b = make_ike_proposal('b', addke1=36)
 
     def test_create_with_ordered_proposals(self):
         response = self.post(
@@ -138,9 +166,9 @@ class IKEPolicyAPITestCase(APITestCase):
         v1 = make_ike_proposal(
             'v1',
             ike_version=1,
-            encryption_algorithms=['aes-256-cbc'],
-            integrity_algorithms=['hmac-sha256'],
-            key_exchange_methods=[20],
+            encryption_algorithm='aes-256-cbc',
+            integrity_algorithm='hmac-sha256',
+            key_exchange_method=20,
         )
         response = self.post(
             'ikepolicy',
@@ -165,10 +193,10 @@ class IKEPolicyAPITestCase(APITestCase):
 
 class IPsecAPITestCase(APITestCase):
     def test_policy_round_trip(self):
-        esp = make_ipsec_proposal('esp', addke1=[36])
+        esp = make_ipsec_proposal('esp', addke1=36)
         response = self.post(
             'ipsecproposal',
-            {'name': 'ah', 'protocol': 'ah', 'integrity_algorithms': ['hmac-sha256'], 'pfs_key_exchange_methods': [20]},
+            {'name': 'ah', 'protocol': 'ah', 'integrity_algorithm': 'hmac-sha256', 'pfs_key_exchange_method': 20},
         )
         self.assertEqual(response.status_code, 201, response.content)
         ah_id = response.json()['id']
@@ -213,8 +241,8 @@ class ComplianceBaselineAPITestCase(APITestCase):
 class IPsecProfileAPITestCase(APITestCase):
     @classmethod
     def setUpTestData(cls):
-        cls.ike_policy = make_ike_policy('ikev2-cert-eap-pq', proposals=[make_ike_proposal('pq', addke1=[36])])
-        cls.ipsec_policy = make_ipsec_policy('child-aead-pq-1h', proposals=[make_ipsec_proposal('esp', addke1=[36])])
+        cls.ike_policy = make_ike_policy('ikev2-cert-eap-pq', proposals=[make_ike_proposal('pq', addke1=36)])
+        cls.ipsec_policy = make_ipsec_policy('child-aead-pq-1h', proposals=[make_ipsec_proposal('esp', addke1=36)])
         cls.baseline = make_baseline(require_post_quantum=True)
 
     def test_create_read_only_computed(self):
@@ -244,9 +272,7 @@ class IPsecProfileAPITestCase(APITestCase):
         self.assertEqual(body['ike_policy']['id'], self.ike_policy.pk)
 
     def test_platform_rejected(self):
-        ah = make_ipsec_proposal(
-            'ah', protocol='ah', integrity_algorithms=['hmac-sha256'], pfs_key_exchange_methods=[20]
-        )
+        ah = make_ipsec_proposal('ah', protocol='ah', integrity_algorithm='hmac-sha256', pfs_key_exchange_method=20)
         child = make_ipsec_policy('child-ah', proposals=[ah])
         response = self.post(
             'ipsecprofile',

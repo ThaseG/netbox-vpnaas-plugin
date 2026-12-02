@@ -5,7 +5,7 @@ class NetBoxVPNaaSConfig(PluginConfig):
     name = 'netbox_vpnaas'
     verbose_name = 'VPNaaS'
     description = 'VPN as a Service: reusable IPsec / OpenVPN security profiles, AAA, connection profiles and VPNs.'
-    version = '0.2.0'
+    version = '0.3.0'
     author = 'ThaseG'
     author_email = ''
     base_url = 'vpnaas'

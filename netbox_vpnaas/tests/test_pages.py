@@ -60,7 +60,8 @@ FILTERS = {
     'ikeproposal_list': [
         {'ike_version': [1, 2]},
         {'encryption_algorithm': ['aes-256-gcm', 'aes-256-cbc']},
-        {'key_exchange_method': [31, 36]},
+        {'key_exchange_method': [31, 20]},
+        {'additional_key_exchange_method': [36, 37]},
         {'q': 'ike'},
     ],
     'ikepolicy_list': [
@@ -73,6 +74,7 @@ FILTERS = {
         {'protocol': ['esp', 'ah']},
         {'esn': ['both']},
         {'pfs_key_exchange_method': [31]},
+        {'additional_key_exchange_method': [36]},
         {'q': 'esp'},
     ],
     'ipsecpolicy_list': [
@@ -129,17 +131,17 @@ class PagesTestCase(TestCase):
         # IKE proposals: AEAD + PQ with every ADDKE slot, non-AEAD, IKEv1, unsupported on both platforms.
         full = make_ike_proposal(
             'ike-full',
-            encryption_algorithms=['aes-256-gcm', 'chacha20-poly1305'],
-            prf_algorithms=['prf-hmac-sha384', 'prf-hmac-sha512'],
-            key_exchange_methods=[31, 20],
-            addke1=[36],
+            encryption_algorithm='chacha20-poly1305',
+            prf_algorithm='prf-hmac-sha512',
+            key_exchange_method=31,
+            addke1=36,
             addke1_optional=True,
-            addke2=[37],
-            addke3=[35],
-            addke4=[32],
-            addke5=[21],
-            addke6=[30],
-            addke7=[29],
+            addke2=37,
+            addke3=35,
+            addke4=32,
+            addke5=21,
+            addke6=30,
+            addke7=29,
             rekey_jitter_seconds=1800,
             optional={'source': 'test', 'nested': {'list': [1, 2]}},
             description='Fully populated',
@@ -148,17 +150,17 @@ class PagesTestCase(TestCase):
         full.tags.set([tag])
         cbc = make_ike_proposal(
             'ike-cbc',
-            encryption_algorithms=['aes-256-cbc'],
-            integrity_algorithms=['hmac-sha1'],
-            prf_algorithms=['prf-hmac-sha1'],
-            key_exchange_methods=[14],
+            encryption_algorithm='aes-256-cbc',
+            integrity_algorithm='hmac-sha1',
+            prf_algorithm='prf-hmac-sha1',
+            key_exchange_method=14,
         )
         v1 = make_ike_proposal(
             'ike-v1',
             ike_version=IKEVersionChoices.VERSION_1,
-            encryption_algorithms=['aria-256'],
-            integrity_algorithms=['hmac-sha256'],
-            key_exchange_methods=[20],
+            encryption_algorithm='aria-256',
+            integrity_algorithm='hmac-sha256',
+            key_exchange_method=20,
         )
 
         # IKE policies: certificate + EAP + PPK, PSK, IKEv1 aggressive (warning), no proposals at all.
@@ -191,17 +193,17 @@ class PagesTestCase(TestCase):
 
         # IPsec proposals: AEAD + PQ, non-AEAD + ESN both, AH, no PFS.
         esp_pq = make_ipsec_proposal(
-            'esp-pq', addke1=[36], addke1_optional=True, addke2=[37], esn='esn', description='x', optional={'k': 'v'}
+            'esp-pq', addke1=36, addke1_optional=True, addke2=37, esn='esn', description='x', optional={'k': 'v'}
         )
         esp_pq.tags.set([tag])
         esp_cbc = make_ipsec_proposal(
             'esp-cbc',
-            encryption_algorithms=['aes-256-cbc', 'camellia-256-cbc'],
-            integrity_algorithms=['hmac-sha256', 'aes-xcbc-96'],
+            encryption_algorithm='camellia-256-cbc',
+            integrity_algorithm='aes-xcbc-96',
             esn='both',
         )
-        ah = make_ipsec_proposal('ah', protocol='ah', integrity_algorithms=['hmac-sha512'])
-        make_ipsec_proposal('esp-nopfs', pfs_key_exchange_methods=None)
+        ah = make_ipsec_proposal('ah', protocol='ah', integrity_algorithm='hmac-sha512')
+        make_ipsec_proposal('esp-nopfs', pfs_key_exchange_method=None)
 
         child = make_ipsec_policy(
             'child-full',
@@ -259,9 +261,9 @@ class PagesTestCase(TestCase):
             compliance_baseline=legacy,
         )
         fg_child = make_ipsec_policy(
-            'child-fg', proposals=[make_ipsec_proposal('esp-fg', pfs_key_exchange_methods=[20])], lifetime_packets=10
+            'child-fg', proposals=[make_ipsec_proposal('esp-fg', pfs_key_exchange_method=20)], lifetime_packets=10
         )
-        fg_ike = make_ike_policy('pol-fg', proposals=[make_ike_proposal('ike-fg', key_exchange_methods=[20])])
+        fg_ike = make_ike_policy('pol-fg', proposals=[make_ike_proposal('ike-fg', key_exchange_method=20)])
         make_ipsec_profile(
             'prof-fg', ike_policy=fg_ike, ipsec_policy=fg_child, target_platform='fortigate', status='retired'
         )

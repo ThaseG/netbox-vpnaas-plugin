@@ -24,72 +24,43 @@
   "plugins/vpnaas/ike-proposals/": [
     {
       "name": "ike-aes256gcm-prfsha384-x25519-mlkem768",
-      "encryption_algorithms": [
-        "aes-256-gcm",
-        "chacha20-poly1305"
-      ],
-      "prf_algorithms": [
-        "prf-hmac-sha384"
-      ],
-      "key_exchange_methods": [
-        31,
-        20
-      ],
-      "addke1": [
-        36
-      ],
+      "encryption_algorithm": "aes-256-gcm",
+      "prf_algorithm": "prf-hmac-sha384",
+      "key_exchange_method": 31,
+      "addke1": 36,
       "description": "Post-quantum hybrid: X25519 + ML-KEM-768 (RFC 9370 ADDKE)."
     },
     {
-      "name": "ike-aes256gcm-prfsha512-x25519-mlkem-optional",
-      "encryption_algorithms": [
-        "aes-256-gcm"
-      ],
-      "prf_algorithms": [
-        "prf-hmac-sha512"
-      ],
-      "key_exchange_methods": [
-        31
-      ],
-      "addke1": [
-        36,
-        37
-      ],
+      "name": "ike-chacha20-prfsha384-x25519-mlkem768",
+      "encryption_algorithm": "chacha20-poly1305",
+      "prf_algorithm": "prf-hmac-sha384",
+      "key_exchange_method": 31,
+      "addke1": 36,
+      "description": "Same exchange with ChaCha20-Poly1305: an alternative cipher is its own proposal."
+    },
+    {
+      "name": "ike-aes256gcm-prfsha512-x25519-mlkem768-optional",
+      "encryption_algorithm": "aes-256-gcm",
+      "prf_algorithm": "prf-hmac-sha512",
+      "key_exchange_method": 31,
+      "addke1": 36,
       "addke1_optional": true,
-      "addke2": [
-        35
-      ],
       "description": "Transition proposal: ML-KEM offered but optional (NONE offered)."
     },
     {
       "name": "ike-aes256gcm-prfsha384-ecp384",
-      "encryption_algorithms": [
-        "aes-256-gcm"
-      ],
-      "prf_algorithms": [
-        "prf-hmac-sha384"
-      ],
-      "key_exchange_methods": [
-        20
-      ],
+      "encryption_algorithm": "aes-256-gcm",
+      "prf_algorithm": "prf-hmac-sha384",
+      "key_exchange_method": 20,
       "lifetime_seconds": 86400,
       "description": "Classical AEAD proposal, FortiGate compatible."
     },
     {
-      "name": "ike-aes256cbc-sha256-modp2048",
-      "encryption_algorithms": [
-        "aes-256-cbc"
-      ],
-      "integrity_algorithms": [
-        "hmac-sha256",
-        "hmac-sha1"
-      ],
-      "prf_algorithms": [
-        "prf-hmac-sha256"
-      ],
-      "key_exchange_methods": [
-        14
-      ],
+      "name": "ike-aes256cbc-sha1-modp2048",
+      "encryption_algorithm": "aes-256-cbc",
+      "integrity_algorithm": "hmac-sha1",
+      "prf_algorithm": "prf-hmac-sha256",
+      "key_exchange_method": 14,
       "rekey_jitter_seconds": 1800,
       "description": "Legacy non-AEAD proposal (deprecated SHA-1 / MODP-2048 shown as warnings).",
       "_patch": {
@@ -99,15 +70,9 @@
     {
       "name": "ike-v1-aes256-sha256-ecp384",
       "ike_version": 1,
-      "encryption_algorithms": [
-        "aes-256-cbc"
-      ],
-      "integrity_algorithms": [
-        "hmac-sha256"
-      ],
-      "key_exchange_methods": [
-        20
-      ],
+      "encryption_algorithm": "aes-256-cbc",
+      "integrity_algorithm": "hmac-sha256",
+      "key_exchange_method": 20,
       "description": "IKEv1 proposal for a legacy peer."
     }
   ],
@@ -116,7 +81,7 @@
       "name": "ikev2-cert-eap-pq",
       "proposals": [
         "ike-aes256gcm-prfsha384-x25519-mlkem768",
-        "ike-aes256gcm-prfsha512-x25519-mlkem-optional"
+        "ike-chacha20-prfsha384-x25519-mlkem768"
       ],
       "peer_auth_type": "certificate",
       "certificate_auth_method": "digital-signature",
@@ -141,7 +106,7 @@
       "name": "ikev2-psk-s2s",
       "proposals": [
         "ike-aes256gcm-prfsha384-ecp384",
-        "ike-aes256cbc-sha256-modp2048"
+        "ike-aes256cbc-sha1-modp2048"
       ],
       "peer_auth_type": "psk",
       "reauth_time_seconds": 0,
@@ -163,57 +128,35 @@
   "plugins/vpnaas/ipsec-proposals/": [
     {
       "name": "esp-aes256gcm16-x25519-mlkem768",
-      "encryption_algorithms": [
-        "aes-256-gcm"
-      ],
-      "pfs_key_exchange_methods": [
-        31
-      ],
-      "addke1": [
-        36
-      ],
+      "encryption_algorithm": "aes-256-gcm",
+      "pfs_key_exchange_method": 31,
+      "addke1": 36,
       "esn": "esn",
       "description": "Post-quantum Child SA."
     },
     {
       "name": "esp-aes256gcm16-ecp384",
-      "encryption_algorithms": [
-        "aes-256-gcm",
-        "aes-128-gcm"
-      ],
-      "pfs_key_exchange_methods": [
-        20
-      ]
+      "encryption_algorithm": "aes-256-gcm",
+      "pfs_key_exchange_method": 20,
+      "description": "Classical fallback (on FortiGate this widens the PQ proposal, see the profile warning)."
     },
     {
       "name": "esp-aes256-sha256-modp2048",
-      "encryption_algorithms": [
-        "aes-256-cbc"
-      ],
-      "integrity_algorithms": [
-        "hmac-sha256"
-      ],
-      "pfs_key_exchange_methods": [
-        14
-      ],
+      "encryption_algorithm": "aes-256-cbc",
+      "integrity_algorithm": "hmac-sha256",
+      "pfs_key_exchange_method": 14,
       "esn": "both"
     },
     {
       "name": "esp-aes256gcm16-nopfs",
-      "encryption_algorithms": [
-        "aes-256-gcm"
-      ],
+      "encryption_algorithm": "aes-256-gcm",
       "description": "No PFS (shown as a warning)."
     },
     {
       "name": "ah-sha512",
       "protocol": "ah",
-      "integrity_algorithms": [
-        "hmac-sha512"
-      ],
-      "pfs_key_exchange_methods": [
-        21
-      ]
+      "integrity_algorithm": "hmac-sha512",
+      "pfs_key_exchange_method": 21
     }
   ],
   "plugins/vpnaas/ipsec-policies/": [

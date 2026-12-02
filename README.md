@@ -6,7 +6,7 @@ security profiles (including post-quantum options), AAA, connection profiles, VP
 The plugin's Django app label is `netbox_vpnaas`. In NetBox it appears as **VPNaaS**, and its pages live under
 `/plugins/vpnaas/` (REST API: `/api/plugins/vpnaas/`).
 
-> **Status: early development (0.2.x).** The **Security → IPsec** part is complete: IKE / IPsec proposals and
+> **Status: early development (0.3.x).** The **Security → IPsec** part is complete: IKE / IPsec proposals and
 > policies, compliance baselines and IPsec profiles. OpenVPN profiles, AAA, connection profiles, gateways, VPNs and
 > VPN services follow in the next releases.
 
@@ -19,16 +19,19 @@ The plugin's Django app label is `netbox_vpnaas`. In NetBox it appears as **VPNa
   and always rejected.
 - **Only valid combinations are allowed.** A field whose condition doesn't hold (e.g. *Integrity* with an AEAD
   cipher) is hidden in the form and stored as empty. The REST API rejects a value in a hidden field with HTTP 400.
-- **Order = preference.** Algorithm lists and the proposals of a policy are ordered. Drag items to reorder them in
+- **One proposal = one combination.** A proposal holds exactly one encryption, integrity / PRF and key exchange
+  (plus optional additional key exchanges), like NetBox core's proposals. Alternatives are further proposals, and two
+  proposals can't differ only by name.
+- **Order = preference.** The proposals of a policy are ordered. Drag items to reorder them in
   the UI; the API keeps the order you send.
 
 ## Data model (Security)
 
 | Model | URL | Description |
 | --- | --- | --- |
-| **IKE Proposal** | `ike-proposals/` | One IKE SA proposal: IKE version, encryption / integrity / PRF lists, primary key exchange (DH group) and up to seven additional key exchanges (RFC 9370, e.g. ML-KEM), lifetime and rekey jitter. |
+| **IKE Proposal** | `ike-proposals/` | One IKE SA combination: IKE version, encryption, integrity (non-AEAD only), PRF, primary key exchange (DH group) and up to seven additional key exchanges (RFC 9370, e.g. ML-KEM), lifetime and rekey jitter. |
 | **IKE Policy** | `ike-policies/` | Ordered IKE proposals + peer authentication *type* (certificate / PSK) and method / signature scheme / hash, remote user authentication requirement (details live in AAA), PPK requirement (RFC 8784), reauthentication. |
-| **IPsec Proposal** | `ipsec-proposals/` | One Child SA proposal: ESP or AH, encryption / integrity lists, PFS key exchange plus additional key exchanges, ESN. |
+| **IPsec Proposal** | `ipsec-proposals/` | One Child SA combination: ESP or AH, encryption, integrity (non-AEAD / AH only), PFS key exchange plus additional key exchanges, ESN. |
 | **IPsec Policy** | `ipsec-policies/` | Ordered IPsec proposals + lifetimes (seconds / KB / packets), rekey jitter, replay window, TFC padding. |
 | **Compliance Baseline** | `compliance-baselines/` | Customer / contract policy for IPsec and/or OpenVPN: minimum security status, PQ / user-auth requirements, allowed peer auth types and algorithms, PFS / IKEv1 rules, maximum lifetimes, OpenVPN TLS rules. |
 | **IPsec Profile** | `ipsec-profiles/` | What a VPN references: IKE policy + IPsec policy + optional compliance baseline, target platform (strongSwan / FortiGate / generic) and status (planned / active / deprecated / retired). |
@@ -41,6 +44,8 @@ Computed, read-only values (UI and API):
   are PQ (IKE policies also when a PPK is required).
 - **strongSwan / FortiGate proposal** — the proposal rendered for that platform (empty when a selected value isn't
   supported there), e.g. `aes256gcm16-prfsha384-x25519-ke1_mlkem768`.
+- **strongSwan Proposals / FortiGate Phase 1 or 2** (policies) — the ordered proposals rendered for strongSwan
+  (each exactly) and as FortiGate `set proposal` / `set dhgrp` / `set addkeN` lines.
 - **Requires User Authentication / User Auth Transport** (IKE policies) — the contract to the AAA section
   (`ikev2-eap`).
 - **Peer Authentication Type / Requires User Authentication / User Auth Transport / Post-Quantum** (IPsec
@@ -49,13 +54,14 @@ Computed, read-only values (UI and API):
   (*compliant*, *non-compliant* with readable findings, or *not evaluated* without a baseline). Stored, and
   recalculated whenever the profile or any linked proposal, policy or baseline changes.
 - **Warnings** — deprecated algorithms, aggressive mode with PSK, no PFS, anti-replay disabled, packet lifetime on
-  FortiGate.
+  FortiGate, and combinations FortiGate will accept beyond the listed proposals (FortiGate has one proposal list and
+  one group list per phase).
 
 Main validation rules:
 
-- Encryption lists are either all AEAD or all non-AEAD. AEAD hides *Integrity*.
-- IKEv1: no PRF, no additional key exchanges, no AEAD, at most one value per list, mode required, no user
-  authentication (XAuth is not offered), no PPK.
+- An AEAD cipher hides *Integrity*; any other cipher requires it. Each combination exists only once.
+- IKEv1: no PRF, no additional key exchanges, no AEAD, mode required, no user authentication (XAuth is not
+  offered), no PPK.
 - Additional KE *N* is available only when *N−1* is filled in. A key exchange method is used at most once per
   proposal. ML-KEM-1024 is allowed only as an additional key exchange. For IPsec, additional key exchanges need a PFS
   group.
@@ -74,7 +80,7 @@ Main validation rules:
 
 | Plugin Version | NetBox Version | Python Version |
 | --- | --- | --- |
-| 0.1.x – 0.2.x | 4.6.x | \>= 3.12 |
+| 0.1.x – 0.3.x | 4.6.x | \>= 3.12 |
 
 The pinned combination built and deployed by this repo's CI/CD pipeline is tracked in [`versions.sh`](versions.sh).
 
@@ -146,7 +152,8 @@ stages as netbox-cve-plugin and netbox-certificate-plugin:
    IPsec profile (computed compliance state).
 6. **Test Deployment** — seeds demo data through the REST API
    ([`test-deployment.py`](ci/scripts/test-deployment.py) + [`test-deployment.json`](ci/scripts/test-deployment.json)):
-   platforms, then IKE / IPsec proposals and policies (AEAD, non-AEAD, IKEv1, post-quantum, PPK), compliance
+   platforms, then single-combination IKE / IPsec proposals and policies (AEAD, non-AEAD, IKEv1, post-quantum,
+   PPK), compliance
    baselines and IPsec profiles (compliant, non-compliant, not evaluated), and opens every plugin page.
 7. **Deploy** — tags the repo `v<NETBOX_VPNAAS_PLUGIN_VERSION>` if that tag doesn't exist yet.
 

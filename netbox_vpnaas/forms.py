@@ -44,48 +44,26 @@ ADDKE_FORM_FIELDS = [name for pair in zip(ADDKE_FIELDS, ADDKE_OPTIONAL_FIELDS) f
 
 
 #
-# Ordered multi-choice (order = preference)
+# Single-choice fields of a proposal (one combination per proposal)
 #
 
 
-class OrderedSelectMultiple(forms.SelectMultiple):
-    """
-    Renders the selected options first, in their stored order, so TomSelect (which has drag-and-drop
-    reordering enabled for every multi-select) shows them in preference order. The browser submits the options
-    in the order the user arranged them, and Django keeps that order in cleaned_data.
-    """
-
-    def optgroups(self, name, value, attrs=None):
-        groups = super().optgroups(name, value, attrs)
-        position = {str(v): i for i, v in enumerate(value)}
-        options = [option for _group, group_options, _index in groups for option in group_options]
-        selected = sorted((o for o in options if str(o['value']) in position), key=lambda o: position[str(o['value'])])
-        others = [o for o in options if str(o['value']) not in position]
-        return [(None, [option], index) for index, option in enumerate(selected + others)]
-
-
-def ordered_choice_field(choices, label, required=False, coerce=str, help_text='', attrs=None):
-    return forms.TypedMultipleChoiceField(
-        choices=choices,
-        coerce=coerce,
-        required=required,
-        label=label,
-        help_text=help_text or 'Order = preference (drag to reorder)',
-        widget=OrderedSelectMultiple(attrs=attrs),
-    )
-
-
 def encryption_field(*flags, required=False):
-    """Encryption list; data-aead tells conditional_edit.html which ciphers hide the Integrity field."""
+    """Encryption; data-aead tells conditional_edit.html which ciphers hide the Integrity field."""
     aead = ','.join(sorted(EncryptionAlgorithmChoices.values_with('aead')))
-    return ordered_choice_field(
-        EncryptionAlgorithmChoices.offered(*flags), 'Encryption', required=required, attrs={'data-aead': aead}
+    return forms.ChoiceField(
+        choices=add_blank_choice(EncryptionAlgorithmChoices.offered(*flags)),
+        required=required,
+        label='Encryption',
+        widget=forms.Select(attrs={'data-aead': aead}),
     )
 
 
 def ke_field(label, primary=False, required=False):
     choices = KeyExchangeMethodChoices.offered('primary') if primary else KeyExchangeMethodChoices.offered()
-    return ordered_choice_field(choices, label, required=required, coerce=int)
+    return forms.TypedChoiceField(
+        choices=add_blank_choice(choices), coerce=int, empty_value=None, required=required, label=label
+    )
 
 
 def multi_choice_field(choices, label, required=False, coerce=str, help_text=''):
@@ -96,7 +74,7 @@ def multi_choice_field(choices, label, required=False, coerce=str, help_text='')
 
 
 def single_choice_field(choices, label, required=False):
-    return forms.ChoiceField(choices=add_blank_choice(choices), required=required, label=label)
+    return forms.TypedChoiceField(choices=add_blank_choice(choices), empty_value=None, required=required, label=label)
 
 
 class HiddenFieldsFormMixin:
@@ -169,10 +147,10 @@ class IKEProposalForm(HiddenFieldsFormMixin, NetBoxModelForm):
         initial=IKEVersionChoices.VERSION_2,
         label='IKE Version',
     )
-    encryption_algorithms = encryption_field('ike', required=True)
-    integrity_algorithms = ordered_choice_field(IntegrityAlgorithmChoices.offered('ike'), 'Integrity')
-    prf_algorithms = ordered_choice_field(PrfAlgorithmChoices.offered(), 'PRF')
-    key_exchange_methods = ke_field('Key Exchange (primary / DH group)', primary=True, required=True)
+    encryption_algorithm = encryption_field('ike', required=True)
+    integrity_algorithm = single_choice_field(IntegrityAlgorithmChoices.offered('ike'), 'Integrity')
+    prf_algorithm = single_choice_field(PrfAlgorithmChoices.offered(), 'PRF')
+    key_exchange_method = ke_field('Key Exchange (primary / DH group)', primary=True, required=True)
     addke1 = ke_field('Additional KE 1')
     addke1_optional = forms.BooleanField(required=False, label='ADDKE 1 optional (offer NONE)')
     addke2 = ke_field('Additional KE 2')
@@ -193,7 +171,7 @@ class IKEProposalForm(HiddenFieldsFormMixin, NetBoxModelForm):
     fieldsets = (
         FieldSet('name', 'ike_version', 'description', name='IKE Proposal'),
         FieldSet(
-            'encryption_algorithms', 'integrity_algorithms', 'prf_algorithms', 'key_exchange_methods', name='Transforms'
+            'encryption_algorithm', 'integrity_algorithm', 'prf_algorithm', 'key_exchange_method', name='Transforms'
         ),
         FieldSet(*ADDKE_FORM_FIELDS, name='Additional Key Exchanges (RFC 9370)'),
         FieldSet('lifetime_seconds', 'rekey_jitter_seconds', name='Lifetime'),
@@ -205,10 +183,10 @@ class IKEProposalForm(HiddenFieldsFormMixin, NetBoxModelForm):
         fields = (
             'name',
             'ike_version',
-            'encryption_algorithms',
-            'integrity_algorithms',
-            'prf_algorithms',
-            'key_exchange_methods',
+            'encryption_algorithm',
+            'integrity_algorithm',
+            'prf_algorithm',
+            'key_exchange_method',
             *ADDKE_FORM_FIELDS,
             'lifetime_seconds',
             'rekey_jitter_seconds',
@@ -232,13 +210,23 @@ class IKEProposalFilterForm(NetBoxModelFilterSetForm):
     fieldsets = (
         FieldSet('q', 'filter_id', 'tag'),
         FieldSet(
-            'ike_version', 'encryption_algorithm', 'integrity_algorithm', 'key_exchange_method', name='Attributes'
+            'ike_version',
+            'encryption_algorithm',
+            'integrity_algorithm',
+            'prf_algorithm',
+            'key_exchange_method',
+            'additional_key_exchange_method',
+            name='Attributes',
         ),
     )
     ike_version = forms.MultipleChoiceField(choices=IKEVersionChoices, required=False, label='IKE Version')
     encryption_algorithm = forms.MultipleChoiceField(choices=EncryptionAlgorithmChoices, required=False)
     integrity_algorithm = forms.MultipleChoiceField(choices=IntegrityAlgorithmChoices, required=False)
+    prf_algorithm = forms.MultipleChoiceField(choices=PrfAlgorithmChoices, required=False, label='PRF')
     key_exchange_method = forms.MultipleChoiceField(choices=KeyExchangeMethodChoices, required=False)
+    additional_key_exchange_method = forms.MultipleChoiceField(
+        choices=KeyExchangeMethodChoices, required=False, label='Additional KE (any slot)'
+    )
     tag = TagFilterField(IKEProposal)
 
 
@@ -326,9 +314,6 @@ class IKEPolicyForm(OrderedProposalsFormMixin, HiddenFieldsFormMixin, NetBoxMode
         if cleaned_data.get('ike_version') == IKEVersionChoices.VERSION_1:
             cleaned_data['user_authentication'] = UserAuthenticationModeChoices.NONE
             cleaned_data['ppk_enabled'] = False
-        for name in ('ike_mode', 'certificate_auth_method', 'signature_scheme', 'signature_hash'):
-            if cleaned_data.get(name) == '':
-                cleaned_data[name] = None
         return cleaned_data
 
 
@@ -368,9 +353,9 @@ class IKEPolicyFilterForm(NetBoxModelFilterSetForm):
 
 class IPsecProposalForm(HiddenFieldsFormMixin, NetBoxModelForm):
     protocol = forms.ChoiceField(choices=IPsecProtocolChoices, initial=IPsecProtocolChoices.ESP)
-    encryption_algorithms = encryption_field('esp')
-    integrity_algorithms = ordered_choice_field(IntegrityAlgorithmChoices.offered('esp'), 'Integrity')
-    pfs_key_exchange_methods = ke_field('PFS Key Exchange', primary=True)
+    encryption_algorithm = encryption_field('esp')
+    integrity_algorithm = single_choice_field(IntegrityAlgorithmChoices.offered('esp'), 'Integrity')
+    pfs_key_exchange_method = ke_field('PFS Key Exchange', primary=True)
     addke1 = ke_field('Additional KE 1 (Child SA)')
     addke1_optional = forms.BooleanField(required=False, label='ADDKE 1 optional')
     addke2 = ke_field('Additional KE 2')
@@ -391,7 +376,7 @@ class IPsecProposalForm(HiddenFieldsFormMixin, NetBoxModelForm):
 
     fieldsets = (
         FieldSet('name', 'protocol', 'description', name='IPsec Proposal'),
-        FieldSet('encryption_algorithms', 'integrity_algorithms', 'pfs_key_exchange_methods', 'esn', name='Transforms'),
+        FieldSet('encryption_algorithm', 'integrity_algorithm', 'pfs_key_exchange_method', 'esn', name='Transforms'),
         FieldSet(*ADDKE_FORM_FIELDS, name='Additional Key Exchanges (RFC 9370)'),
         FieldSet('optional', 'tags', name='Additional'),
     )
@@ -401,9 +386,9 @@ class IPsecProposalForm(HiddenFieldsFormMixin, NetBoxModelForm):
         fields = (
             'name',
             'protocol',
-            'encryption_algorithms',
-            'integrity_algorithms',
-            'pfs_key_exchange_methods',
+            'encryption_algorithm',
+            'integrity_algorithm',
+            'pfs_key_exchange_method',
             *ADDKE_FORM_FIELDS,
             'esn',
             *COMMON_FIELDS,
@@ -430,6 +415,7 @@ class IPsecProposalFilterForm(NetBoxModelFilterSetForm):
             'encryption_algorithm',
             'integrity_algorithm',
             'pfs_key_exchange_method',
+            'additional_key_exchange_method',
             name='Attributes',
         ),
     )
@@ -438,6 +424,9 @@ class IPsecProposalFilterForm(NetBoxModelFilterSetForm):
     encryption_algorithm = forms.MultipleChoiceField(choices=EncryptionAlgorithmChoices, required=False)
     integrity_algorithm = forms.MultipleChoiceField(choices=IntegrityAlgorithmChoices, required=False)
     pfs_key_exchange_method = forms.MultipleChoiceField(choices=KeyExchangeMethodChoices, required=False)
+    additional_key_exchange_method = forms.MultipleChoiceField(
+        choices=KeyExchangeMethodChoices, required=False, label='Additional KE (any slot)'
+    )
     tag = TagFilterField(IPsecProposal)
 
 

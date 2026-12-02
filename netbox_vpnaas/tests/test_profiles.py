@@ -21,9 +21,9 @@ def v1_policy(name='ikev1-psk'):
     proposal = make_ike_proposal(
         f'{name}-p',
         ike_version=IKEVersionChoices.VERSION_1,
-        encryption_algorithms=['aes-256-cbc'],
-        integrity_algorithms=['hmac-sha256'],
-        key_exchange_methods=[20],
+        encryption_algorithm='aes-256-cbc',
+        integrity_algorithm='hmac-sha256',
+        key_exchange_method=20,
     )
     return make_ike_policy(
         name, proposals=[proposal], ike_version=IKEVersionChoices.VERSION_1, ike_mode='main', peer_auth_type='psk'
@@ -138,7 +138,7 @@ class ComplianceBaselineTestCase(ValidationAssertions, TestCase):
 
 class IPsecProfileTestCase(ValidationAssertions, TestCase):
     def test_contract_from_ike_policy(self):
-        proposal = make_ike_proposal('pq', addke1=[36])
+        proposal = make_ike_proposal('pq', addke1=36)
         policy = make_ike_policy('eap', proposals=[proposal], user_authentication='replaces-remote-peer-auth')
         profile = make_ipsec_profile(ike_policy=policy)
         self.assertTrue(profile.is_post_quantum)
@@ -173,7 +173,7 @@ class IPsecProfileTestCase(ValidationAssertions, TestCase):
         self.assertInvalid(policy, 'ike_version')
 
     def test_fortigate_rejects_unsupported_algorithms(self):
-        ike = make_ike_proposal('ctr', encryption_algorithms=['aes-256-ctr'], integrity_algorithms=['hmac-sha256'])
+        ike = make_ike_proposal('ctr', encryption_algorithm='aes-256-ctr', integrity_algorithm='hmac-sha256')
         profile = make_ipsec_profile(ike_policy=make_ike_policy('pol', proposals=[ike]))
         profile.target_platform = 'fortigate'
         errors = self.assertInvalid(profile, 'target_platform')
@@ -182,21 +182,19 @@ class IPsecProfileTestCase(ValidationAssertions, TestCase):
         profile.full_clean()
 
     def test_fortigate_rejects_mlkem_as_primary(self):
-        ike = make_ike_proposal('mlkem-primary', key_exchange_methods=[36])
+        ike = make_ike_proposal('mlkem-primary', key_exchange_method=36)
         profile = make_ipsec_profile(ike_policy=make_ike_policy('pol', proposals=[ike]))
         profile.target_platform = 'fortigate'
         self.assertInvalid(profile, 'target_platform')
 
     def test_fortigate_rejects_ah(self):
-        ah = make_ipsec_proposal(
-            'ah', protocol='ah', integrity_algorithms=['hmac-sha256'], pfs_key_exchange_methods=[20]
-        )
+        ah = make_ipsec_proposal('ah', protocol='ah', integrity_algorithm='hmac-sha256', pfs_key_exchange_method=20)
         profile = make_ipsec_profile(ipsec_policy=make_ipsec_policy('child-ah', proposals=[ah]))
         profile.target_platform = 'fortigate'
         self.assertInvalid(profile, 'target_platform')
 
     def test_strongswan_rejects_fortigate_only_algorithms(self):
-        ike = make_ike_proposal('aria', encryption_algorithms=['aria-256'], integrity_algorithms=['hmac-sha256'])
+        ike = make_ike_proposal('aria', encryption_algorithm='aria-256', integrity_algorithm='hmac-sha256')
         profile = make_ipsec_profile(ike_policy=make_ike_policy('pol', proposals=[ike]))
         profile.target_platform = 'strongswan'
         self.assertInvalid(profile, 'target_platform')
@@ -228,10 +226,10 @@ class ComplianceTestCase(TestCase):
     def test_deprecated_algorithm_finding(self):
         legacy = make_ike_proposal(
             'legacy-aes-sha1',
-            encryption_algorithms=['aes-256-cbc'],
-            integrity_algorithms=['hmac-sha1'],
-            prf_algorithms=['prf-hmac-sha256'],
-            key_exchange_methods=[20],
+            encryption_algorithm='aes-256-cbc',
+            integrity_algorithm='hmac-sha1',
+            prf_algorithm='prf-hmac-sha256',
+            key_exchange_method=20,
         )
         profile = make_ipsec_profile(
             ike_policy=make_ike_policy('pol', proposals=[legacy]), compliance_baseline=make_baseline()
@@ -250,9 +248,9 @@ class ComplianceTestCase(TestCase):
             max_ike_lifetime=3600,
             max_child_lifetime=1800,
         )
-        ike = make_ike_proposal('classic', encryption_algorithms=['chacha20-poly1305'])
+        ike = make_ike_proposal('classic', encryption_algorithm='chacha20-poly1305')
         policy = make_ike_policy('psk', proposals=[ike], peer_auth_type='psk')
-        child = make_ipsec_policy('nopfs', proposals=[make_ipsec_proposal('nopfs', pfs_key_exchange_methods=None)])
+        child = make_ipsec_policy('nopfs', proposals=[make_ipsec_proposal('nopfs', pfs_key_exchange_method=None)])
         profile = make_ipsec_profile(ike_policy=policy, ipsec_policy=child, compliance_baseline=baseline)
         findings = '\n'.join(profile.compliance_findings)
         for expected in (
@@ -287,12 +285,12 @@ class ComplianceTestCase(TestCase):
 
         # A proposal change propagates through the policy.
         esp = child.get_ordered_proposals()[0]
-        esp.pfs_key_exchange_methods = None
+        esp.pfs_key_exchange_method = None
         esp.save()
         profile.refresh_from_db()
         self.assertEqual(profile.compliance_state, ComplianceStateChoices.NON_COMPLIANT)
 
         # So does the policy's proposal list.
-        child.set_proposals([make_ipsec_proposal('esp-pfs')])
+        child.set_proposals([make_ipsec_proposal('esp-pfs', pfs_key_exchange_method=20)])
         profile.refresh_from_db()
         self.assertEqual(profile.compliance_state, ComplianceStateChoices.COMPLIANT)

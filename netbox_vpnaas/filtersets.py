@@ -12,12 +12,14 @@ from .choices import (
     IPsecProtocolChoices,
     KeyExchangeMethodChoices,
     PeerAuthTypeChoices,
+    PrfAlgorithmChoices,
     ProfileStatusChoices,
     SecurityStatusChoices,
     TargetPlatformChoices,
     UserAuthenticationModeChoices,
     VPNProtocolChoices,
 )
+from .crypto import ADDKE_SLOTS
 from .models import ComplianceBaseline, IKEPolicy, IKEProposal, IPsecPolicy, IPsecProfile, IPsecProposal
 
 
@@ -36,9 +38,19 @@ class ArrayContainsFilter(django_filters.MultipleChoiceFilter):
         return value
 
 
-class KEContainsFilter(ArrayContainsFilter):
-    def coerce(self, value):
-        return int(value)
+def filter_any_addke(queryset, name, value):
+    """Proposals using ANY of the selected methods in ANY additional key exchange slot."""
+    if not value:
+        return queryset
+    values = [int(v) for v in value]
+    query = Q()
+    for n in ADDKE_SLOTS:
+        query |= Q(**{f'addke{n}__in': values})
+    return queryset.filter(query)
+
+
+def AddKEFilter(**kwargs):  # noqa: N802 — reads like the filter class it builds
+    return django_filters.MultipleChoiceFilter(choices=KeyExchangeMethodChoices, method=filter_any_addke, **kwargs)
 
 
 class SearchMixin:
@@ -50,21 +62,11 @@ class SearchMixin:
 
 class IKEProposalFilterSet(SearchMixin, NetBoxModelFilterSet):
     ike_version = django_filters.MultipleChoiceFilter(choices=IKEVersionChoices)
-    encryption_algorithm = ArrayContainsFilter(
-        field_name='encryption_algorithms',
-        choices=EncryptionAlgorithmChoices,
-        label='Encryption algorithm',
-    )
-    integrity_algorithm = ArrayContainsFilter(
-        field_name='integrity_algorithms',
-        choices=IntegrityAlgorithmChoices,
-        label='Integrity algorithm',
-    )
-    key_exchange_method = KEContainsFilter(
-        field_name='key_exchange_methods',
-        choices=KeyExchangeMethodChoices,
-        label='Key exchange method',
-    )
+    encryption_algorithm = django_filters.MultipleChoiceFilter(choices=EncryptionAlgorithmChoices)
+    integrity_algorithm = django_filters.MultipleChoiceFilter(choices=IntegrityAlgorithmChoices)
+    prf_algorithm = django_filters.MultipleChoiceFilter(choices=PrfAlgorithmChoices)
+    key_exchange_method = django_filters.MultipleChoiceFilter(choices=KeyExchangeMethodChoices)
+    additional_key_exchange_method = AddKEFilter(label='Additional key exchange method (any slot)')
     ike_policy_id = django_filters.ModelMultipleChoiceFilter(
         field_name='ike_policies',
         queryset=IKEPolicy.objects.all(),
@@ -106,21 +108,10 @@ class IKEPolicyFilterSet(SearchMixin, NetBoxModelFilterSet):
 class IPsecProposalFilterSet(SearchMixin, NetBoxModelFilterSet):
     protocol = django_filters.MultipleChoiceFilter(choices=IPsecProtocolChoices)
     esn = django_filters.MultipleChoiceFilter(choices=ESNChoices)
-    encryption_algorithm = ArrayContainsFilter(
-        field_name='encryption_algorithms',
-        choices=EncryptionAlgorithmChoices,
-        label='Encryption algorithm',
-    )
-    integrity_algorithm = ArrayContainsFilter(
-        field_name='integrity_algorithms',
-        choices=IntegrityAlgorithmChoices,
-        label='Integrity algorithm',
-    )
-    pfs_key_exchange_method = KEContainsFilter(
-        field_name='pfs_key_exchange_methods',
-        choices=KeyExchangeMethodChoices,
-        label='PFS key exchange method',
-    )
+    encryption_algorithm = django_filters.MultipleChoiceFilter(choices=EncryptionAlgorithmChoices)
+    integrity_algorithm = django_filters.MultipleChoiceFilter(choices=IntegrityAlgorithmChoices)
+    pfs_key_exchange_method = django_filters.MultipleChoiceFilter(choices=KeyExchangeMethodChoices)
+    additional_key_exchange_method = AddKEFilter(label='Additional key exchange method (any slot)')
     ipsec_policy_id = django_filters.ModelMultipleChoiceFilter(
         field_name='ipsec_policies',
         queryset=IPsecPolicy.objects.all(),
