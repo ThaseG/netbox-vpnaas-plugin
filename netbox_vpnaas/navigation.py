@@ -1,89 +1,32 @@
-from netbox.plugins import PluginMenuButton, PluginMenuItem
-from utilities.choices import ButtonColorChoices
+from netbox.plugins import PluginMenu, PluginMenuButton, PluginMenuItem
 
-menu_items = (
-    PluginMenuItem(
-        link='plugins:netbox_vpnaas:remoteaccesstunnel_list',
-        link_text='Remote Access Tunnels',
+
+def item(model_name, link_text):
+    return PluginMenuItem(
+        link=f'plugins:netbox_vpnaas:{model_name}_list',
+        link_text=link_text,
+        permissions=[f'netbox_vpnaas.view_{model_name}'],
         buttons=(
             PluginMenuButton(
-                link='plugins:netbox_vpnaas:remoteaccesstunnel_add',
-                title='Add',
-                icon_class='mdi mdi-plus-thick',
-                color=ButtonColorChoices.GREEN
+                f'plugins:netbox_vpnaas:{model_name}_add',
+                'Add',
+                'mdi mdi-plus-thick',
+                permissions=[f'netbox_vpnaas.add_{model_name}'],
             ),
-        )
-    ),
-    PluginMenuItem(
-        link='plugins:netbox_vpnaas:dns_list',
-        link_text='DNS Servers',
-        buttons=(
-            PluginMenuButton(
-                link='plugins:netbox_vpnaas:dns_add',
-                title='Add',
-                icon_class='mdi mdi-plus-thick',
-                color=ButtonColorChoices.GREEN
-            ),
-        )
-    ),
-    PluginMenuItem(
-        link='plugins:netbox_vpnaas:ipv4routes_list',
-        link_text='IPv4 Routes',
-        buttons=(
-            PluginMenuButton(
-                link='plugins:netbox_vpnaas:ipv4routes_add',
-                title='Add',
-                icon_class='mdi mdi-plus-thick',
-                color=ButtonColorChoices.GREEN
-            ),
-        )
-    ),
-    PluginMenuItem(
-        link='plugins:netbox_vpnaas:ipv6routes_list',
-        link_text='IPv6 Routes',
-        buttons=(
-            PluginMenuButton(
-                link='plugins:netbox_vpnaas:ipv6routes_add',
-                title='Add',
-                icon_class='mdi mdi-plus-thick',
-                color=ButtonColorChoices.GREEN
-            ),
-        )
-    ),
-    PluginMenuItem(
-        link='plugins:netbox_vpnaas:ipsecprofile_list',
-        link_text='IPSec Profiles',
-        buttons=(
-            PluginMenuButton(
-                link='plugins:netbox_vpnaas:ipsecprofile_add',
-                title='Add',
-                icon_class='mdi mdi-plus-thick',
-                color=ButtonColorChoices.GREEN
-            ),
-        )
-    ),
-    PluginMenuItem(
-        link='plugins:netbox_vpnaas:tlsprofile_list',
-        link_text='TLS Profiles',
-        buttons=(
-            PluginMenuButton(
-                link='plugins:netbox_vpnaas:tlsprofile_add',
-                title='Add',
-                icon_class='mdi mdi-plus-thick',
-                color=ButtonColorChoices.GREEN
-            ),
-        )
-    ),
-    PluginMenuItem(
-        link='plugins:netbox_vpnaas:termination_list',
-        link_text='Terminations',
-        buttons=(
-            PluginMenuButton(
-                link='plugins:netbox_vpnaas:termination_add',
-                title='Add',
-                icon_class='mdi mdi-plus-thick',
-                color=ButtonColorChoices.GREEN
-            ),
-        )
-    ),
+        ),
+    )
+
+
+# Menu groups mirror the spec sections: Security, AAA, Connection Profiles, VPN.
+security_items = (
+    item('ikeproposal', 'IKE Proposals'),
+    item('ikepolicy', 'IKE Policies'),
+    item('ipsecproposal', 'IPsec Proposals'),
+    item('ipsecpolicy', 'IPsec Policies'),
+)
+
+menu = PluginMenu(
+    label='VPNaaS',
+    groups=(('Security', security_items),),
+    icon_class='mdi mdi-vpn',
 )

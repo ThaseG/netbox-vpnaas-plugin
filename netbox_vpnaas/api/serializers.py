@@ -1,107 +1,192 @@
-from rest_framework import serializers
+from netbox.api.fields import ChoiceField
 from netbox.api.serializers import NetBoxModelSerializer
-from ..models import (
-    DNS, IPv4Routes, IPv6Routes, IPSecProfile, TLSProfile, 
-    Termination, RemoteAccessTunnel
+from rest_framework import serializers
+
+from .. import crypto
+from ..choices import (
+    AuthenticationMethodChoices,
+    ESNChoices,
+    IKEModeChoices,
+    IKEVersionChoices,
+    IPsecProtocolChoices,
+    PeerAuthTypeChoices,
+    SignatureHashChoices,
+    SignatureSchemeChoices,
+    UserAuthenticationModeChoices,
 )
+from ..models import IKEPolicy, IKEProposal, IPsecPolicy, IPsecProposal
+
+ADDKE_FIELDS = tuple(name for n in crypto.ADDKE_SLOTS for name in (f'addke{n}', f'addke{n}_optional'))
+COMMON_TAIL = ('optional', 'description', 'comments', 'tags', 'custom_fields', 'created', 'last_updated')
+HEAD = ('id', 'url', 'display_url', 'display', 'name')
+BRIEF = ('id', 'url', 'display', 'name', 'description')
 
 
-class DNSSerializer(NetBoxModelSerializer):
-    url = serializers.HyperlinkedIdentityField(
-        view_name='plugins-api:netbox_vpnaas-api:dns-detail'
-    )
-
-    class Meta:
-        model = DNS
-        fields = [
-            'id', 'url', 'display', 'name', 'group', 'ipv4', 'description',
-            'created', 'last_updated', 'custom_fields', 'tags'
-        ]
+class ReadOnlyBool(serializers.BooleanField):
+    def __init__(self, **kwargs):
+        super().__init__(read_only=True, **kwargs)
 
 
-class IPv4RoutesSerializer(NetBoxModelSerializer):
-    url = serializers.HyperlinkedIdentityField(
-        view_name='plugins-api:netbox_vpnaas-api:ipv4routes-detail'
-    )
-
-    class Meta:
-        model = IPv4Routes
-        fields = [
-            'id', 'url', 'display', 'name', 'group', 'ipv4_routes', 'description',
-            'created', 'last_updated', 'custom_fields', 'tags'
-        ]
+class ReadOnlyString(serializers.CharField):
+    def __init__(self, **kwargs):
+        super().__init__(read_only=True, allow_null=True, **kwargs)
 
 
-class IPv6RoutesSerializer(NetBoxModelSerializer):
-    url = serializers.HyperlinkedIdentityField(
-        view_name='plugins-api:netbox_vpnaas-api:ipv6routes-detail'
-    )
+class OrderedProposalsSerializerMixin:
+    """
+    `proposals` is an ordered list (order = preference) of proposal ids / objects. It is read and written through
+    the model's `proposal_list` property, so the model's clean() validates the new list, and saved afterwards with
+    set_proposals() to keep the order.
+    """
 
-    class Meta:
-        model = IPv6Routes
-        fields = [
-            'id', 'url', 'display', 'name', 'group', 'ipv6_routes', 'description',
-            'created', 'last_updated', 'custom_fields', 'tags'
-        ]
+    def create(self, validated_data):
+        proposals = validated_data.pop('proposal_list', None)
+        instance = super().create(validated_data)
+        instance.set_proposals(proposals or [])
+        return instance
 
-
-class IPSecProfileSerializer(NetBoxModelSerializer):
-    url = serializers.HyperlinkedIdentityField(
-        view_name='plugins-api:netbox_vpnaas-api:ipsecprofile-detail'
-    )
-
-    class Meta:
-        model = IPSecProfile
-        fields = [
-            'id', 'url', 'display', 'name', 'group', 'setup', 'description',
-            'created', 'last_updated', 'custom_fields', 'tags'
-        ]
+    def update(self, instance, validated_data):
+        proposals = validated_data.pop('proposal_list', None)
+        instance = super().update(instance, validated_data)
+        if proposals is not None:
+            instance.set_proposals(proposals)
+        instance._pending_proposals = None
+        return instance
 
 
-class TLSProfileSerializer(NetBoxModelSerializer):
-    url = serializers.HyperlinkedIdentityField(
-        view_name='plugins-api:netbox_vpnaas-api:tlsprofile-detail'
-    )
+#
+# IKE Proposal
+#
+
+
+class IKEProposalSerializer(NetBoxModelSerializer):
+    ike_version = ChoiceField(choices=IKEVersionChoices, required=False)
+    is_post_quantum = ReadOnlyBool()
+    strongswan_proposal = ReadOnlyString()
+    fortigate_proposal = ReadOnlyString()
+    warnings = serializers.ListField(child=serializers.CharField(), read_only=True)
 
     class Meta:
-        model = TLSProfile
-        fields = [
-            'id', 'url', 'display', 'name', 'group', 'protocol', 
-            'min_tls_version', 'max_tls_version', 'setup', 'description',
-            'created', 'last_updated', 'custom_fields', 'tags'
-        ]
+        model = IKEProposal
+        fields = (
+            *HEAD,
+            'ike_version',
+            'encryption_algorithms',
+            'integrity_algorithms',
+            'prf_algorithms',
+            'key_exchange_methods',
+            *ADDKE_FIELDS,
+            'lifetime_seconds',
+            'rekey_jitter_seconds',
+            'is_post_quantum',
+            'strongswan_proposal',
+            'fortigate_proposal',
+            'warnings',
+            *COMMON_TAIL,
+        )
+        brief_fields = BRIEF
 
 
-class TerminationSerializer(NetBoxModelSerializer):
-    url = serializers.HyperlinkedIdentityField(
-        view_name='plugins-api:netbox_vpnaas-api:termination-detail'
-    )
+#
+# IKE Policy
+#
+
+
+class IKEPolicySerializer(OrderedProposalsSerializerMixin, NetBoxModelSerializer):
+    ike_version = ChoiceField(choices=IKEVersionChoices, required=False)
+    ike_mode = ChoiceField(choices=IKEModeChoices, required=False, allow_null=True)
+    proposals = IKEProposalSerializer(nested=True, many=True, source='proposal_list')
+    peer_auth_type = ChoiceField(choices=PeerAuthTypeChoices, required=False)
+    certificate_auth_method = ChoiceField(choices=AuthenticationMethodChoices, required=False, allow_null=True)
+    signature_scheme = ChoiceField(choices=SignatureSchemeChoices, required=False, allow_null=True)
+    signature_hash = ChoiceField(choices=SignatureHashChoices, required=False, allow_null=True)
+    user_authentication = ChoiceField(choices=UserAuthenticationModeChoices, required=False)
+    is_post_quantum = ReadOnlyBool()
+    requires_user_authentication = ReadOnlyBool()
+    user_auth_transport = ReadOnlyString()
+    warnings = serializers.ListField(child=serializers.CharField(), read_only=True)
 
     class Meta:
-        model = Termination
-        fields = [
-            'id', 'url', 'display', 'name', 'group', 'description',
-            'ipv4_vpn_ip_pool', 'ipv6_vpn_ip_pool', 'type',
-            'virtual_machine', 'vm_outside_interface', 'device', 
-            'device_outside_interface', 'vpn_gateway_ip',
-            'created', 'last_updated', 'custom_fields', 'tags'
-        ]
+        model = IKEPolicy
+        fields = (
+            *HEAD,
+            'ike_version',
+            'ike_mode',
+            'proposals',
+            'strict_proposals',
+            'peer_auth_type',
+            'certificate_auth_method',
+            'signature_scheme',
+            'signature_hash',
+            'user_authentication',
+            'ppk_enabled',
+            'ppk_required',
+            'reauth_time_seconds',
+            'is_post_quantum',
+            'requires_user_authentication',
+            'user_auth_transport',
+            'warnings',
+            *COMMON_TAIL,
+        )
+        brief_fields = BRIEF
 
 
-class RemoteAccessTunnelSerializer(NetBoxModelSerializer):
-    url = serializers.HyperlinkedIdentityField(
-        view_name='plugins-api:netbox_vpnaas-api:remoteaccesstunnel-detail'
-    )
+#
+# IPsec Proposal
+#
+
+
+class IPsecProposalSerializer(NetBoxModelSerializer):
+    protocol = ChoiceField(choices=IPsecProtocolChoices, required=False)
+    esn = ChoiceField(choices=ESNChoices, required=False)
+    is_post_quantum = ReadOnlyBool()
+    strongswan_proposal = ReadOnlyString()
+    fortigate_proposal = ReadOnlyString()
+    warnings = serializers.ListField(child=serializers.CharField(), read_only=True)
 
     class Meta:
-        model = RemoteAccessTunnel
-        fields = [
-            'id', 'url', 'display', 'name', 'group', 'server_certificate',
-            'technology', 'ipsec_profile', 'tls_profile', 'status',
-            'primary_dns', 'secondary_dns', 'ipv4_vpn_ip_pool', 'ipv6_vpn_ip_pool',
-            'ipv4_routes_to_vpn', 'ipv4_routes_to_local_breakout',
-            'ipv6_routes_to_vpn', 'ipv6_routes_to_local_breakout',
-            'terminations', 'tags', 'tenant', 'contacts',
-            'description', 'comments',
-            'created', 'last_updated', 'custom_fields'
-        ]
+        model = IPsecProposal
+        fields = (
+            *HEAD,
+            'protocol',
+            'encryption_algorithms',
+            'integrity_algorithms',
+            'pfs_key_exchange_methods',
+            *ADDKE_FIELDS,
+            'esn',
+            'is_post_quantum',
+            'strongswan_proposal',
+            'fortigate_proposal',
+            'warnings',
+            *COMMON_TAIL,
+        )
+        brief_fields = BRIEF
+
+
+#
+# IPsec Policy
+#
+
+
+class IPsecPolicySerializer(OrderedProposalsSerializerMixin, NetBoxModelSerializer):
+    proposals = IPsecProposalSerializer(nested=True, many=True, source='proposal_list')
+    is_post_quantum = ReadOnlyBool()
+    warnings = serializers.ListField(child=serializers.CharField(), read_only=True)
+
+    class Meta:
+        model = IPsecPolicy
+        fields = (
+            *HEAD,
+            'proposals',
+            'strict_proposals',
+            'lifetime_seconds',
+            'lifetime_kilobytes',
+            'lifetime_packets',
+            'rekey_jitter_seconds',
+            'replay_window',
+            'tfc_padding',
+            'is_post_quantum',
+            'warnings',
+            *COMMON_TAIL,
+        )
+        brief_fields = BRIEF

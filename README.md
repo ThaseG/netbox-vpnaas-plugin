@@ -1,0 +1,147 @@
+# netbox-vpnaas-plugin (VPNaaS)
+
+A [NetBox](https://github.com/netbox-community/netbox) plugin for **VPN as a Service**: reusable IPsec / OpenVPN
+security profiles (including post-quantum options), AAA, connection profiles, VPN gateways and VPN services.
+
+The plugin's Django app label is `netbox_vpnaas`. In NetBox it appears as **VPNaaS**, and its pages live under
+`/plugins/vpnaas/` (REST API: `/api/plugins/vpnaas/`).
+
+> **Status: early development (0.1.x).** This first release covers the **Security → IPsec** building blocks
+> (IKE / IPsec proposals and policies). Compliance baselines, IPsec / OpenVPN profiles, AAA, connection profiles,
+> gateways, VPNs and VPN services follow in the next releases.
+
+## Principles
+
+- **No secrets in NetBox.** Only references (Vault path / secret ID) are stored — never key material.
+- **Crypto choices are pre-defined in code.** Every algorithm carries static metadata: IANA ID, strongSwan and
+  FortiGate keyword, security status (*recommended / acceptable / deprecated / forbidden*) and flags (AEAD, IKEv1,
+  post-quantum, …). Values that exist in NetBox core's VPN app are kept 1:1. *Forbidden* values are never offered
+  and always rejected.
+- **Only valid combinations are allowed.** A field whose condition doesn't hold (e.g. *Integrity* with an AEAD
+  cipher) is hidden in the form and stored as empty. The REST API rejects a value in a hidden field with HTTP 400.
+- **Order = preference.** Algorithm lists and the proposals of a policy are ordered. Drag items to reorder them in
+  the UI; the API keeps the order you send.
+
+## Data model (Security → IPsec)
+
+| Model | URL | Description |
+| --- | --- | --- |
+| **IKE Proposal** | `ike-proposals/` | One IKE SA proposal: IKE version, encryption / integrity / PRF lists, primary key exchange (DH group) and up to seven additional key exchanges (RFC 9370, e.g. ML-KEM), lifetime and rekey jitter. |
+| **IKE Policy** | `ike-policies/` | Ordered IKE proposals + peer authentication *type* (certificate / PSK) and method / signature scheme / hash, remote user authentication requirement (details live in AAA), PPK requirement (RFC 8784), reauthentication. |
+| **IPsec Proposal** | `ipsec-proposals/` | One Child SA proposal: ESP or AH, encryption / integrity lists, PFS key exchange plus additional key exchanges, ESN. |
+| **IPsec Policy** | `ipsec-policies/` | Ordered IPsec proposals + lifetimes (seconds / KB / packets), rekey jitter, replay window, TFC padding. |
+
+Every object also has *Optional JSON parameters*, description, comments, tags, custom fields, journal and change log.
+
+Computed, read-only values (UI and API):
+
+- **Post-Quantum** — a proposal is PQ when any (additional) key exchange is ML-KEM; a policy when all its proposals
+  are PQ (IKE policies also when a PPK is required).
+- **strongSwan / FortiGate proposal** — the proposal rendered for that platform (empty when a selected value isn't
+  supported there), e.g. `aes256gcm16-prfsha384-x25519-ke1_mlkem768`.
+- **Requires User Authentication / User Auth Transport** (IKE policies) — the contract to the AAA section
+  (`ikev2-eap`).
+- **Warnings** — deprecated algorithms, aggressive mode with PSK, no PFS, anti-replay disabled.
+
+Main validation rules:
+
+- Encryption lists are either all AEAD or all non-AEAD. AEAD hides *Integrity*.
+- IKEv1: no PRF, no additional key exchanges, no AEAD, at most one value per list, mode required, no user
+  authentication (XAuth is not offered), no PPK.
+- Additional KE *N* is available only when *N−1* is filled in. A key exchange method is used at most once per
+  proposal. ML-KEM-1024 is allowed only as an additional key exchange. For IPsec, additional key exchanges need a PFS
+  group.
+- Certificate peer authentication requires a method and a signature scheme. RSA-PSS, Ed25519/448 and ML-DSA need
+  *Digital Signature (RFC 7427)*. Ed25519/448 and ML-DSA need the *Identity* hash. EAP-only users require a
+  certificate on the gateway.
+- All proposals of a policy share the IKE version (IKE) or protocol (IPsec). A proposal used by a policy can't be
+  deleted.
+
+## Compatibility
+
+| Plugin Version | NetBox Version | Python Version |
+| --- | --- | --- |
+| 0.1.x | 4.6.x | \>= 3.12 |
+
+The pinned combination built and deployed by this repo's CI/CD pipeline is tracked in [`versions.sh`](versions.sh).
+
+## Installation
+
+### Option A: existing NetBox installation
+
+```bash
+source /opt/netbox/venv/bin/activate
+pip install git+https://github.com/ThaseG/netbox-vpnaas-plugin.git
+```
+
+Enable it in `configuration.py` (or `plugins.py`):
+
+```python
+PLUGINS = ["netbox_vpnaas"]
+```
+
+Then run `python manage.py migrate` and `python manage.py collectstatic --no-input`, and restart NetBox.
+
+### Option B: Docker (bundled demo/CI stack)
+
+[`ci/docker/`](ci/docker/) builds NetBox with this plugin baked in, together with its sibling plugins
+[netbox-cve-plugin](https://github.com/ThaseG/netbox-cve-plugin) and
+[netbox-certificate-plugin](https://github.com/ThaseG/netbox-certificate-plugin) (pinned in
+[`plugin_requirements.txt`](ci/docker/plugin_requirements.txt)). NetBox is served over plain HTTP on host port `8083`
+(override with `NETBOX_HOST_PORT`), so it can run next to the certificate plugin's stack (8081) and the CVE plugin's
+stack (8082) on the same runner.
+
+```bash
+source versions.sh
+cp ci/docker/.env.example ci/docker/.env   # fill in real values, see comments in the file
+docker compose --env-file ci/docker/.env -f ci/docker/docker-compose.yml up -d --build
+```
+
+## Development
+
+| Path | Purpose |
+| --- | --- |
+| [`netbox_vpnaas/`](netbox_vpnaas/) | The plugin: choice sets + metadata, models, REST API, UI views, migrations, tests. |
+| [`ci/docker/`](ci/docker/) | Docker Compose stack + Dockerfile used both for local runs and the CI/CD deploy. |
+| [`ci/scripts/`](ci/scripts/) | Pre-cleanup, live smoke test, demo data seeding. |
+| [`versions.sh`](versions.sh) | Pinned NetBox version and the plugin's own release version. |
+
+Run the test suite and linters the same way CI does:
+
+```bash
+ruff check netbox_vpnaas/
+ruff format --check netbox_vpnaas/
+python manage.py makemigrations netbox_vpnaas --check --dry-run
+python manage.py test netbox_vpnaas
+```
+
+### CI/CD
+
+[`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml) runs on every push to `main`, in the same seven
+stages as netbox-cve-plugin and netbox-certificate-plugin:
+
+1. **Pre-Clean** — tears down this repo's previous stack *and wipes its volumes*, so every deploy starts from an
+   empty database.
+2. **Code-Review** — `ruff`, `shellcheck`, `yamllint`, JSON validation of the seed data, and a check that
+   `pyproject.toml`'s version matches `versions.sh`.
+3. **Build** — builds the NetBox + plugins image.
+4. **CVE Scan** — Trivy scan of the image (report-only).
+5. **Test** — deploys the stack, then runs `manage.py check`, a migration drift check
+   (`makemigrations netbox_vpnaas --check`), the Django test suite (`manage.py test netbox_vpnaas`), and a live HTTP
+   smoke test ([`ci/scripts/smoke-test.sh`](ci/scripts/smoke-test.sh)): session login, the plugin pages (and the
+   sibling plugins' pages), and an API round trip on an IKE proposal and policy.
+6. **Test Deployment** — seeds demo data through the REST API
+   ([`test-deployment.py`](ci/scripts/test-deployment.py) + [`test-deployment.json`](ci/scripts/test-deployment.json)):
+   platforms, then IKE / IPsec proposals and policies (AEAD, non-AEAD, IKEv1, post-quantum, PPK), and opens every
+   plugin page.
+7. **Deploy** — tags the repo `v<NETBOX_VPNAAS_PLUGIN_VERSION>` if that tag doesn't exist yet.
+
+The pipeline needs the same repository Secrets and Variables as the sibling plugins; see
+[`ci/docker/.env.example`](ci/docker/.env.example) for the list and how to generate each value.
+
+Because every deploy wipes the database, schema changes are edited directly into
+[`0001_initial.py`](netbox_vpnaas/migrations/0001_initial.py) until the first real release.
+
+## License
+
+[BSD 3-Clause](LICENSE)

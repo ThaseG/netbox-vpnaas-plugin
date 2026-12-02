@@ -1,0 +1,64 @@
+{% extends 'generic/object.html' %}
+{% load helpers %}
+{% load django_tables2 %}
+
+{% comment %}
+  Shared detail page for every VPNaaS object. The view supplies `sections` — a list of
+  (title, [(label, value), ...]) with values already rendered (see views.py) — plus optional
+  `related_title` / `related_table`. Warnings come from the model's `warnings` property.
+{% endcomment %}
+
+{% block content %}
+  <div class="row mb-3">
+    <div class="col col-12 col-md-6">
+      {% for title, rows in sections %}
+        <div class="card">
+          <h2 class="card-header">{{ title }}</h2>
+          <table class="table table-hover attr-table">
+            {% for label, value in rows %}
+              <tr>
+                <th scope="row">{{ label }}</th>
+                <td>{{ value|placeholder }}</td>
+              </tr>
+            {% endfor %}
+          </table>
+        </div>
+      {% endfor %}
+    </div>
+    <div class="col col-12 col-md-6">
+      {% if object.warnings %}
+        <div class="card">
+          <h2 class="card-header">Warnings</h2>
+          <ul class="list-group list-group-flush">
+            {% for warning in object.warnings %}
+              <li class="list-group-item text-warning"><i class="mdi mdi-alert"></i> {{ warning }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% endif %}
+      {% include 'inc/panels/custom_fields.html' %}
+      {% include 'inc/panels/tags.html' %}
+      {% include 'inc/panels/comments.html' %}
+      <div class="card">
+        <h2 class="card-header">Optional JSON parameters</h2>
+        <div class="card-body">
+          {% if object.optional is not None %}
+            <pre class="mb-0">{{ object.optional|json }}</pre>
+          {% else %}
+            <span class="text-muted">None</span>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+  {% if related_table %}
+    <div class="row mb-3">
+      <div class="col col-md-12">
+        <div class="card">
+          <h2 class="card-header">{{ related_title }}</h2>
+          {% render_table related_table %}
+        </div>
+      </div>
+    </div>
+  {% endif %}
+{% endblock content %}

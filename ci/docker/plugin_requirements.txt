@@ -1,0 +1,13 @@
+# Sibling NetBox plugins baked into the demo/CI image (see Dockerfile-Plugins).
+# Pinned deliberately, same philosophy as versions.sh: nothing resolves to
+# "latest" so an upstream plugin release can't silently break the instance.
+# Neither is published on PyPI, so they are installed from the GitHub release
+# tag archives (no git binary needed in the image). Bump the tags after
+# checking each plugin's compatibility against NETBOX_VERSION in versions.sh.
+
+# https://github.com/ThaseG/netbox-cve-plugin — deployed alongside (app label netbox_cve).
+netbox-cve-plugin @ https://github.com/ThaseG/netbox-cve-plugin/archive/refs/tags/v1.0.0.tar.gz
+
+# https://github.com/ThaseG/netbox-certificate-plugin — optional for netbox_vpnaas
+# (certificates / CAs in AAA Authentication); app label netbox_pki.
+netbox-certificate-plugin @ https://github.com/ThaseG/netbox-certificate-plugin/archive/refs/tags/v1.0.3.tar.gz

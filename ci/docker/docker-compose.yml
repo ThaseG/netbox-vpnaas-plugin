@@ -1,0 +1,193 @@
+# Pinned project name. Without it, Compose derives the project name from
+# this file's directory ("docker"), which a sibling plugin repo with the
+# same ci/docker/ layout on the same runner also gets — both stacks then
+# share one project, so each repo's `up --remove-orphans` / `down --volumes`
+# replaces or wipes the other's containers and volumes. Must be unique per
+# repo on the runner.
+name: netbox-vpnaas-plugin
+
+services:
+  postgres:
+    image: docker.io/postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: netbox
+      POSTGRES_USER: netbox
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    healthcheck:
+      test: pg_isready -q -t 2 -d netbox -U netbox
+      start_period: 20s
+      timeout: 30s
+      interval: 10s
+      retries: 5
+    volumes:
+      - netbox-postgres:/var/lib/postgresql
+    networks:
+      - netbox
+
+  redis:
+    image: docker.io/valkey/valkey:9.0-alpine
+    restart: unless-stopped
+    command:
+      - sh
+      - -c
+      - valkey-server --appendonly yes --requirepass "$$REDIS_PASSWORD"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+    healthcheck:
+      test: '[ "$$(valkey-cli --pass "$${REDIS_PASSWORD}" ping)" = "PONG" ]'
+      start_period: 5s
+      timeout: 3s
+      interval: 5s
+      retries: 5
+    volumes:
+      - netbox-redis-data:/data
+    networks:
+      - netbox
+
+  redis-cache:
+    image: docker.io/valkey/valkey:9.0-alpine
+    restart: unless-stopped
+    command:
+      - sh
+      - -c
+      - valkey-server --requirepass "$$REDIS_PASSWORD"
+    environment:
+      REDIS_PASSWORD: ${REDIS_CACHE_PASSWORD:?REDIS_CACHE_PASSWORD must be set}
+    healthcheck:
+      test: '[ "$$(valkey-cli --pass "$${REDIS_PASSWORD}" ping)" = "PONG" ]'
+      start_period: 5s
+      timeout: 3s
+      interval: 5s
+      retries: 5
+    volumes:
+      - netbox-redis-cache-data:/data
+    networks:
+      - netbox
+
+  netbox: &netbox
+    build:
+      # Widened to the repo root (this file lives at ci/docker/) so the
+      # build can COPY in the first-party netbox_vpnaas plugin package.
+      context: ../..
+      dockerfile: ci/docker/Dockerfile-Plugins
+      args:
+        NETBOX_VERSION: ${NETBOX_VERSION:?NETBOX_VERSION must be set (source versions.sh)}
+    image: netbox-vpnaas-plugin/netbox:${NETBOX_VERSION:?NETBOX_VERSION must be set (source versions.sh)}
+    pull_policy: build
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      redis-cache:
+        condition: service_healthy
+    environment:
+      SECRET_KEY: ${NETBOX_SECRET_KEY:?NETBOX_SECRET_KEY must be set}
+      # Required for Token.objects.create() to work at all (v2 API tokens
+      # are hashed with this as a pepper) — without it, NetBox raises
+      # ValueError("API_TOKEN_PEPPERS is not defined") the moment any code
+      # (including our own test suite) tries to create a token, not just a
+      # cosmetic startup warning as the log message might suggest.
+      API_TOKEN_PEPPER_1: ${API_TOKEN_PEPPER_1:?API_TOKEN_PEPPER_1 must be set}
+      # Space-separated (netbox-docker splits these on spaces).
+      # NETBOX_DOMAIN: public hostname served by the external reverse proxy.
+      # RUNNER_HOST_IPS: every IP of the runner (`hostname -I`, detected by
+      # the pipeline), for direct access on the published port — and for a
+      # proxy that forwards to <ip>:<port> without passing the original Host.
+      # NETBOX_EXTRA_ALLOWED_HOSTS: any other names, space-separated.
+      # localhost: required by the healthcheck below and by the CI smoke
+      # test / demo-data seeding, which call http://localhost:<port>.
+      ALLOWED_HOSTS: ${NETBOX_DOMAIN:-} ${RUNNER_HOST_IPS:-} ${NETBOX_EXTRA_ALLOWED_HOSTS:-} localhost
+      CSRF_TRUSTED_ORIGINS: https://${NETBOX_DOMAIN:-localhost}
+      DB_HOST: postgres
+      DB_NAME: netbox
+      DB_USER: netbox
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+      REDIS_DATABASE: 0
+      REDIS_CACHE_HOST: redis-cache
+      REDIS_CACHE_PASSWORD: ${REDIS_CACHE_PASSWORD:?REDIS_CACHE_PASSWORD must be set}
+      REDIS_CACHE_DATABASE: 1
+      SKIP_SUPERUSER: "false"
+      SUPERUSER_NAME: admin
+      SUPERUSER_EMAIL: ${NETBOX_SUPERUSER_EMAIL:-admin@example.com}
+      SUPERUSER_PASSWORD: ${NETBOX_SUPERUSER_PASSWORD:?NETBOX_SUPERUSER_PASSWORD must be set}
+      SUPERUSER_API_TOKEN: ${NETBOX_SUPERUSER_API_TOKEN:?NETBOX_SUPERUSER_API_TOKEN must be set}
+      # netbox-docker's super_user.py only creates a token for the
+      # bootstrap superuser when *both* SUPERUSER_API_TOKEN and
+      # SUPERUSER_API_KEY are set (v2 tokens need a separate lookup "key"
+      # alongside the secret) — without this, no token is ever created at
+      # all, silently, and every API call authenticates as nobody.
+      SUPERUSER_API_KEY: ${NETBOX_SUPERUSER_API_KEY:?NETBOX_SUPERUSER_API_KEY must be set}
+      # Read by configuration/plugins.py (netbox_cve uses it for links in its Notify e-mails).
+      NETBOX_DOMAIN: ${NETBOX_DOMAIN:-}
+      CORS_ORIGIN_ALLOW_ALL: "false"
+      GRAPHQL_ENABLED: "false"
+      WEBHOOKS_ENABLED: "true"
+    healthcheck:
+      # start_period is generous because pre-cleanup.sh wipes this stack's
+      # named volumes before every deploy (see that script's own header
+      # comment), so every boot runs against a completely empty database —
+      # NetBox's full initial migration (hundreds of migrations) plus this
+      # plugin's own, which can take several minutes. There's no "warm"
+      # boot case here to be faster than that. Failures during start_period
+      # don't count against the unhealthy threshold.
+      test: curl -f http://localhost:8080/login/ || exit 1
+      start_period: 600s
+      timeout: 5s
+      interval: 15s
+      retries: 5
+    volumes:
+      - netbox-media-files:/opt/netbox/netbox/media:rw
+      - netbox-reports-files:/opt/netbox/netbox/reports:rw
+      - netbox-scripts-files:/opt/netbox/netbox/scripts:rw
+    ports:
+      # Published on the runner's host port — the upstream the external
+      # reverse proxy (on its own VM) forwards to. TLS termination happens
+      # there, not in this stack. Defaults to 8083 rather than 8080 so it
+      # doesn't collide with sibling plugin repos' stacks on the same runner
+      # (8081: netbox-certificate-plugin, 8082: netbox-cve-plugin).
+      - "${NETBOX_HOST_PORT:-8083}:8080"
+    networks:
+      - netbox
+
+  netbox-worker:
+    <<: *netbox
+    depends_on:
+      netbox:
+        condition: service_healthy
+    # Overrides the published port inherited from the netbox anchor: the
+    # worker doesn't serve HTTP, and two containers can't bind one host port.
+    ports: []
+    networks:
+      - netbox
+    command:
+      - /opt/netbox/venv/bin/python
+      - /opt/netbox/netbox/manage.py
+      - rqworker
+    healthcheck:
+      test: ps -aux | grep -v grep | grep -q rqworker || exit 1
+      start_period: 20s
+      timeout: 3s
+      interval: 15s
+
+networks:
+  netbox:
+    driver: bridge
+
+volumes:
+  netbox-postgres:
+    driver: local
+  netbox-redis-data:
+    driver: local
+  netbox-redis-cache-data:
+    driver: local
+  netbox-media-files:
+    driver: local
+  netbox-reports-files:
+    driver: local
+  netbox-scripts-files:
+    driver: local

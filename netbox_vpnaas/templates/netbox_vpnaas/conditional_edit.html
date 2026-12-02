@@ -1,0 +1,74 @@
+{% extends 'generic/object_edit.html' %}
+
+{% block javascript %}
+  {{ block.super }}
+  <script>
+    // Conditional fields (security spec Rule 1.3): a field is shown only while its "Visible:" condition holds.
+    // This mirrors each model's hidden_fields() for the browser; the server clears and re-validates hidden
+    // fields on save, so this script is a convenience, not the guard.
+    (function () {
+      function el(name) { return document.getElementById('id_' + name); }
+      function show(name, visible) {
+        var input = el(name);
+        if (!input) { return; }
+        var row = input.closest('.mb-3') || input.closest('.field-group');
+        if (row) { row.style.display = visible ? '' : 'none'; }
+      }
+      function values(name) {
+        var input = el(name);
+        if (!input) { return []; }
+        if (input.multiple) {
+          return Array.prototype.map.call(input.selectedOptions, function (o) { return o.value; });
+        }
+        return input.value ? [input.value] : [];
+      }
+      function value(name) { var v = values(name); return v.length ? v[0] : ''; }
+      function checked(name) { var input = el(name); return !!(input && input.checked); }
+      function anyAead(name) {
+        var input = el(name);
+        if (!input || !input.dataset.aead) { return false; }
+        var aead = input.dataset.aead.split(',');
+        return values(name).some(function (v) { return aead.indexOf(v) !== -1; });
+      }
+      // addke1 is visible when firstVisible; addkeN when addke(N-1) has values; addkeN_optional when addkeN has values.
+      function addkeChain(firstVisible) {
+        var visible = firstVisible;
+        for (var n = 1; n <= 7; n++) {
+          show('addke' + n, visible);
+          var filled = visible && values('addke' + n).length > 0;
+          show('addke' + n + '_optional', filled);
+          visible = filled;
+        }
+      }
+
+      function update() {
+        var v1 = value('ike_version') === '1';
+        if (el('ike_version') && el('key_exchange_methods')) {
+          // IKE Proposal
+          show('integrity_algorithms', !anyAead('encryption_algorithms'));
+          show('prf_algorithms', !v1);
+          addkeChain(!v1);
+        } else if (el('ike_version') && el('peer_auth_type')) {
+          // IKE Policy
+          var certificate = value('peer_auth_type') === 'certificate';
+          show('ike_mode', v1);
+          show('user_authentication', !v1);
+          show('ppk_enabled', !v1);
+          show('ppk_required', !v1 && checked('ppk_enabled'));
+          show('certificate_auth_method', certificate);
+          show('signature_scheme', certificate);
+          show('signature_hash', certificate && value('certificate_auth_method') === 'digital-signature');
+        } else if (el('protocol') && el('pfs_key_exchange_methods')) {
+          // IPsec Proposal
+          var ah = value('protocol') === 'ah';
+          show('encryption_algorithms', !ah);
+          show('integrity_algorithms', ah || !anyAead('encryption_algorithms'));
+          addkeChain(values('pfs_key_exchange_methods').length > 0);
+        }
+      }
+
+      document.addEventListener('change', update);
+      document.addEventListener('DOMContentLoaded', update);
+    })();
+  </script>
+{% endblock javascript %}

@@ -1,0 +1,409 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ci/**"
+      - "versions.sh"
+      - "netbox_vpnaas/**"
+      - "pyproject.toml"
+      - ".github/workflows/ci-cd.yml"
+  workflow_dispatch: {}
+
+concurrency:
+  group: netbox-vpnaas-deploy
+  cancel-in-progress: false
+
+env:
+  # Host port NetBox is published on (the external reverse proxy's
+  # upstream). Override with the NETBOX_HOST_PORT repository variable.
+  NETBOX_HOST_PORT: ${{ vars.NETBOX_HOST_PORT || '8083' }}
+
+jobs:
+  pre-clean:
+    runs-on: [self-hosted, netbox]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Load pinned versions
+        run: |
+          source versions.sh
+          echo "NETBOX_VERSION=$NETBOX_VERSION" >> "$GITHUB_ENV"
+
+      - name: Write runtime environment file
+        # docker-compose.yml's ${VAR:?err} guards mean even `down` needs
+        # this file present just to parse the compose file.
+        run: |
+          umask 077
+          cat > ci/docker/.env <<EOF
+          NETBOX_VERSION=${NETBOX_VERSION}
+          NETBOX_DOMAIN=${{ vars.NETBOX_DOMAIN }}
+          NETBOX_SUPERUSER_EMAIL=${{ vars.NETBOX_SUPERUSER_EMAIL }}
+          NETBOX_HOST_PORT=${NETBOX_HOST_PORT}
+          NETBOX_EXTRA_ALLOWED_HOSTS=${{ vars.NETBOX_EXTRA_ALLOWED_HOSTS }}
+          RUNNER_HOST_IPS=$(hostname -I | xargs)
+          NETBOX_SECRET_KEY=${{ secrets.NETBOX_SECRET_KEY }}
+          POSTGRES_PASSWORD=${{ secrets.POSTGRES_PASSWORD }}
+          REDIS_PASSWORD=${{ secrets.REDIS_PASSWORD }}
+          REDIS_CACHE_PASSWORD=${{ secrets.REDIS_CACHE_PASSWORD }}
+          NETBOX_SUPERUSER_PASSWORD=${{ secrets.NETBOX_SUPERUSER_PASSWORD }}
+          NETBOX_SUPERUSER_API_TOKEN=${{ secrets.NETBOX_SUPERUSER_API_TOKEN }}
+          NETBOX_SUPERUSER_API_KEY=${{ secrets.NETBOX_SUPERUSER_API_KEY }}
+          API_TOKEN_PEPPER_1=${{ secrets.API_TOKEN_PEPPER_1 }}
+          EOF
+          chmod 600 ci/docker/.env
+
+      - name: Tear down stack and prune stale build state
+        run: ci/scripts/pre-cleanup.sh
+        env:
+          COMPOSE_FILE: ${{ github.workspace }}/ci/docker/docker-compose.yml
+          ENV_FILE: ${{ github.workspace }}/ci/docker/.env
+
+      - name: Remove runtime environment file
+        if: always()
+        run: rm -f ci/docker/.env
+
+  #
+  # 2. Code-Review — pure static analysis, zero dependency on Docker or the
+  # target server, so it runs on a free GitHub-hosted runner instead of
+  # tying up the single self-hosted one. Fast-fail gate before anything
+  # gets built.
+  #
+  code-review:
+    needs: pre-clean
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install lint tools
+        run: |
+          pip install --quiet ruff==0.15.17 yamllint==1.35.1
+
+      - name: ruff check
+        run: ruff check netbox_vpnaas/
+
+      - name: ruff format --check
+        run: ruff format --check netbox_vpnaas/
+
+      - name: Validate test-deployment.json
+        run: python3 -m json.tool ci/scripts/test-deployment.json > /dev/null
+
+      - name: yamllint
+        run: |
+          # document-start/truthy disabled: GitHub Actions workflows
+          # idiomatically omit the `---` marker and use a bare `on:` key,
+          # which yamllint's default ruleset otherwise flags on every
+          # single workflow file — noise, not a real problem.
+          yamllint -d "{extends: default, rules: {line-length: {max: 140}, document-start: disable, truthy: disable}}" \
+            ci/docker/docker-compose.yml .github/workflows/
+
+      - name: shellcheck
+        run: |
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.x86_64.tar.xz" \
+            | tar -xJ -C /tmp
+          /tmp/shellcheck-v0.10.0/shellcheck ci/scripts/*.sh
+
+      - name: Check pyproject.toml / versions.sh version drift
+        # Would have caught pyproject.toml drifting to version while
+        # versions.sh moved on to next version — exactly the kind of silent
+        # mismatch that's easy to introduce and easy to miss by eye.
+        run: |
+          source versions.sh
+          PYPROJECT_VERSION=$(python3 -c "
+          import tomllib
+          with open('pyproject.toml', 'rb') as f:
+              print(tomllib.load(f)['project']['version'])
+          ")
+          if [ "$PYPROJECT_VERSION" != "$NETBOX_VPNAAS_PLUGIN_VERSION" ]; then
+            echo "::error::pyproject.toml version ($PYPROJECT_VERSION) != \
+          NETBOX_VPNAAS_PLUGIN_VERSION in versions.sh ($NETBOX_VPNAAS_PLUGIN_VERSION)"
+            exit 1
+          fi
+          echo "OK: pyproject.toml matches versions.sh ($PYPROJECT_VERSION)"
+
+  #
+  # 3. Build — builds the NetBox+plugin image per versions.sh. Leaves the
+  # tagged image in the local Docker daemon for Test to reuse directly
+  # (same physical self-hosted runner, no artifact transfer needed).
+  #
+  build:
+    needs: code-review
+    runs-on: [self-hosted, netbox]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Load pinned versions
+        run: |
+          source versions.sh
+          echo "NETBOX_VERSION=$NETBOX_VERSION" >> "$GITHUB_ENV"
+
+      - name: Write runtime environment file
+        run: |
+          umask 077
+          cat > ci/docker/.env <<EOF
+          NETBOX_VERSION=${NETBOX_VERSION}
+          NETBOX_DOMAIN=${{ vars.NETBOX_DOMAIN }}
+          NETBOX_SUPERUSER_EMAIL=${{ vars.NETBOX_SUPERUSER_EMAIL }}
+          NETBOX_HOST_PORT=${NETBOX_HOST_PORT}
+          NETBOX_EXTRA_ALLOWED_HOSTS=${{ vars.NETBOX_EXTRA_ALLOWED_HOSTS }}
+          RUNNER_HOST_IPS=$(hostname -I | xargs)
+          NETBOX_SECRET_KEY=${{ secrets.NETBOX_SECRET_KEY }}
+          POSTGRES_PASSWORD=${{ secrets.POSTGRES_PASSWORD }}
+          REDIS_PASSWORD=${{ secrets.REDIS_PASSWORD }}
+          REDIS_CACHE_PASSWORD=${{ secrets.REDIS_CACHE_PASSWORD }}
+          NETBOX_SUPERUSER_PASSWORD=${{ secrets.NETBOX_SUPERUSER_PASSWORD }}
+          NETBOX_SUPERUSER_API_TOKEN=${{ secrets.NETBOX_SUPERUSER_API_TOKEN }}
+          NETBOX_SUPERUSER_API_KEY=${{ secrets.NETBOX_SUPERUSER_API_KEY }}
+          API_TOKEN_PEPPER_1=${{ secrets.API_TOKEN_PEPPER_1 }}
+          EOF
+          chmod 600 ci/docker/.env
+
+      - name: Pull pinned NetBox base image
+        run: docker pull "netboxcommunity/netbox:${NETBOX_VERSION}"
+
+      - name: Build image (NetBox + netbox_vpnaas)
+        run: docker compose --env-file ci/docker/.env -f ci/docker/docker-compose.yml build
+
+      - name: Remove runtime environment file
+        if: always()
+        run: rm -f ci/docker/.env
+
+  #
+  # 4. CVE Scan — Trivy scans the image Build just left in the local Docker
+  # daemon for known HIGH/CRITICAL vulnerabilities. Report-only for now
+  # (--exit-code 0): the findings land in the job log but don't block the
+  # deploy, since most come from the upstream NetBox base image rather than
+  # this plugin. Trivy runs as a container with its vulnerability DB cached
+  # in the `netbox-vpnaas-trivy-cache` volume, which is removed again afterwards so it
+  # doesn't pile up on the runner.
+  #
+  cve-scan:
+    needs: build
+    runs-on: [self-hosted, netbox]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Load pinned versions
+        run: |
+          source versions.sh
+          echo "NETBOX_VERSION=$NETBOX_VERSION" >> "$GITHUB_ENV"
+
+      - name: Trivy image scan (HIGH, CRITICAL)
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v netbox-vpnaas-trivy-cache:/root/.cache/ \
+            aquasec/trivy:0.75.0 image \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --exit-code 0 \
+            --no-progress \
+            "netbox-vpnaas-plugin/netbox:${NETBOX_VERSION}"
+
+      - name: Remove Trivy cache volume
+        if: always()
+        run: docker volume rm netbox-vpnaas-trivy-cache
+
+  #
+  # 5. Test — brings the freshly-built image up for real (against the
+  # empty database Pre-Clean just left behind) and runs every check
+  # against it, fast-failing checks first
+  # (DB-independent system check) before the slower ones (Django test
+  # suite, live HTTP smoke test). Deliberately left running on success: it
+  # doubles as the showcase/manual-test instance — starting empty each
+  # time, not carrying over data from the previous deploy.
+  #
+  test:
+    needs: cve-scan
+    runs-on: [self-hosted, netbox]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Load pinned versions
+        run: |
+          source versions.sh
+          echo "NETBOX_VERSION=$NETBOX_VERSION" >> "$GITHUB_ENV"
+
+      - name: Write runtime environment file
+        run: |
+          umask 077
+          cat > ci/docker/.env <<EOF
+          NETBOX_VERSION=${NETBOX_VERSION}
+          NETBOX_DOMAIN=${{ vars.NETBOX_DOMAIN }}
+          NETBOX_SUPERUSER_EMAIL=${{ vars.NETBOX_SUPERUSER_EMAIL }}
+          NETBOX_HOST_PORT=${NETBOX_HOST_PORT}
+          NETBOX_EXTRA_ALLOWED_HOSTS=${{ vars.NETBOX_EXTRA_ALLOWED_HOSTS }}
+          RUNNER_HOST_IPS=$(hostname -I | xargs)
+          NETBOX_SECRET_KEY=${{ secrets.NETBOX_SECRET_KEY }}
+          POSTGRES_PASSWORD=${{ secrets.POSTGRES_PASSWORD }}
+          REDIS_PASSWORD=${{ secrets.REDIS_PASSWORD }}
+          REDIS_CACHE_PASSWORD=${{ secrets.REDIS_CACHE_PASSWORD }}
+          NETBOX_SUPERUSER_PASSWORD=${{ secrets.NETBOX_SUPERUSER_PASSWORD }}
+          NETBOX_SUPERUSER_API_TOKEN=${{ secrets.NETBOX_SUPERUSER_API_TOKEN }}
+          NETBOX_SUPERUSER_API_KEY=${{ secrets.NETBOX_SUPERUSER_API_KEY }}
+          API_TOKEN_PEPPER_1=${{ secrets.API_TOKEN_PEPPER_1 }}
+          EOF
+          chmod 600 ci/docker/.env
+
+      - name: Deploy stack
+        # No --build: Build already produced the image; this just starts it.
+        run: docker compose --env-file ci/docker/.env -f ci/docker/docker-compose.yml up -d --remove-orphans
+
+      - name: Wait for NetBox to become healthy
+        run: |
+          for i in $(seq 1 30); do
+            # Directly against the published port, not through the external
+            # reverse proxy — TLS/routing is that VM's concern, not this pipeline's.
+            if curl -fsS -o /dev/null "http://localhost:${NETBOX_HOST_PORT}/login/"; then
+              echo "NetBox is up."
+              exit 0
+            fi
+            echo "Waiting for NetBox... ($i/30)"
+            sleep 10
+          done
+          echo "NetBox did not become healthy in time" >&2
+          exit 1
+
+      - name: Django system check
+        # DB-independent — catches issues like model field collisions
+        # immediately, instead of as a production crash-loop.
+        run: docker compose --env-file ci/docker/.env -f ci/docker/docker-compose.yml exec -T netbox python manage.py check
+
+      - name: Check for unapplied/undeclared migrations
+        run: |
+          docker compose --env-file ci/docker/.env -f ci/docker/docker-compose.yml exec -T netbox \
+            python manage.py makemigrations netbox_vpnaas --check --dry-run
+
+      - name: Django test suite (netbox_vpnaas)
+        run: |
+          docker compose --env-file ci/docker/.env -f ci/docker/docker-compose.yml exec -T netbox \
+            python manage.py test netbox_vpnaas
+
+      - name: Sync superuser API token to current secrets
+        # netbox-docker's own bootstrap (super_user.py) only ever creates a
+        # token once, at the moment the admin account itself is first
+        # created; on every later run — including every future deploy — it
+        # silently does nothing, so if NETBOX_SUPERUSER_API_TOKEN/_API_KEY
+        # are ever rotated the stored token silently drifts out of sync
+        # with what's actually configured, and API auth starts failing with
+        # a bare "Invalid v2 token" and no clue why. Re-deriving the token
+        # from the current secrets on every run — reading them directly
+        # from the GitHub Actions secrets context, never hand-typed —
+        # closes that gap for good and makes the step idempotent.
+        run: |
+          docker compose --env-file ci/docker/.env -f ci/docker/docker-compose.yml exec -T \
+            -e SUPERUSER_API_TOKEN="${{ secrets.NETBOX_SUPERUSER_API_TOKEN }}" \
+            -e SUPERUSER_API_KEY="${{ secrets.NETBOX_SUPERUSER_API_KEY }}" \
+            netbox python manage.py shell -c "
+          import os
+          from users.choices import TokenVersionChoices
+          from users.models import Token, User
+
+          user = User.objects.get(username='admin')
+          Token.objects.filter(user=user).delete()
+          Token.objects.create(
+              user=user,
+              token=os.environ['SUPERUSER_API_TOKEN'],
+              version=TokenVersionChoices.V2,
+              key=os.environ['SUPERUSER_API_KEY'],
+          )
+          print('Superuser token synced.')
+          "
+
+      - name: Live smoke test (web + API POST/GET/PATCH/DELETE)
+        run: ci/scripts/smoke-test.sh
+        env:
+          NETBOX_URL: http://localhost:${{ env.NETBOX_HOST_PORT }}
+          NETBOX_SUPERUSER_API_TOKEN: ${{ secrets.NETBOX_SUPERUSER_API_TOKEN }}
+          NETBOX_SUPERUSER_API_KEY: ${{ secrets.NETBOX_SUPERUSER_API_KEY }}
+          NETBOX_SUPERUSER_PASSWORD: ${{ secrets.NETBOX_SUPERUSER_PASSWORD }}
+
+      - name: Dump logs on failure
+        # Grouped and netbox/netbox-worker called out first: when "Deploy
+        # stack" itself fails (container unhealthy before it ever serves
+        # traffic), the actual Django traceback is almost always in the
+        # netbox container's own log, easy to miss buried in combined
+        # multi-service output ordered by timestamp instead.
+        if: failure()
+        run: |
+          echo "::group::Container status"
+          docker compose --env-file ci/docker/.env -f ci/docker/docker-compose.yml ps -a
+          echo "::endgroup::"
+          echo "::group::netbox logs"
+          docker compose --env-file ci/docker/.env -f ci/docker/docker-compose.yml logs netbox --tail=500
+          echo "::endgroup::"
+          echo "::group::netbox-worker logs"
+          docker compose --env-file ci/docker/.env -f ci/docker/docker-compose.yml logs netbox-worker --tail=200
+          echo "::endgroup::"
+          echo "::group::All services (combined, for anything else)"
+          docker compose --env-file ci/docker/.env -f ci/docker/docker-compose.yml logs --tail=300
+          echo "::endgroup::"
+
+      - name: Remove runtime environment file
+        if: always()
+        run: rm -f ci/docker/.env
+
+  #
+  # 6. Test Deployment — seeds the now-verified, freshly-migrated instance
+  # with representative demo data (platforms, devices, and one of every
+  # netbox_vpnaas object type) via the REST API, so the showcase instance has
+  # real objects to look at: IKE / IPsec proposals and policies covering
+  # AEAD, non-AEAD, IKEv1, post-quantum (ML-KEM ADDKE) and PPK variants.
+  #
+  test-deployment:
+    needs: test
+    runs-on: [self-hosted, netbox]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Seed demo data and open every plugin page
+        run: python3 ci/scripts/test-deployment.py
+        env:
+          NETBOX_URL: http://localhost:${{ env.NETBOX_HOST_PORT }}
+          NETBOX_SUPERUSER_API_TOKEN: ${{ secrets.NETBOX_SUPERUSER_API_TOKEN }}
+          NETBOX_SUPERUSER_API_KEY: ${{ secrets.NETBOX_SUPERUSER_API_KEY }}
+          NETBOX_SUPERUSER_PASSWORD: ${{ secrets.NETBOX_SUPERUSER_PASSWORD }}
+
+  #
+  # 7. Deploy — the app is already running from Test, so this is purely a
+  # release-tagging step: idempotent (re-running against an already-tagged
+  # version is a no-op, not an error).
+  #
+  deploy:
+    needs: test-deployment
+    runs-on: [self-hosted, netbox]
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Load pinned versions
+        run: |
+          source versions.sh
+          echo "NETBOX_VPNAAS_PLUGIN_VERSION=$NETBOX_VPNAAS_PLUGIN_VERSION" >> "$GITHUB_ENV"
+
+      - name: Tag release if not already tagged
+        run: |
+          TAG="v${NETBOX_VPNAAS_PLUGIN_VERSION}"
+          if git tag -l "$TAG" | grep -qx "$TAG"; then
+            echo "Tag $TAG already exists — nothing to do."
+            exit 0
+          fi
+          git tag "$TAG"
+          git push origin "$TAG"
+          echo "Created and pushed tag $TAG"

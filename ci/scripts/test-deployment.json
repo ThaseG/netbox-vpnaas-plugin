@@ -1,0 +1,150 @@
+{
+  "dcim/manufacturers/": [
+    { "name": "Fortinet", "slug": "fortinet" },
+    { "name": "strongSwan Project", "slug": "strongswan-project" }
+  ],
+  "dcim/platforms/": [
+    { "name": "strongSwan", "slug": "strongswan", "manufacturer": "strongswan-project" },
+    { "name": "FortiGate", "slug": "fortigate", "manufacturer": "fortinet" }
+  ],
+  "plugins/vpnaas/ike-proposals/": [
+    {
+      "name": "ike-aes256gcm-prfsha384-x25519-mlkem768",
+      "encryption_algorithms": ["aes-256-gcm", "chacha20-poly1305"],
+      "prf_algorithms": ["prf-hmac-sha384"],
+      "key_exchange_methods": [31, 20],
+      "addke1": [36],
+      "description": "Post-quantum hybrid: X25519 + ML-KEM-768 (RFC 9370 ADDKE)."
+    },
+    {
+      "name": "ike-aes256gcm-prfsha512-x25519-mlkem-optional",
+      "encryption_algorithms": ["aes-256-gcm"],
+      "prf_algorithms": ["prf-hmac-sha512"],
+      "key_exchange_methods": [31],
+      "addke1": [36, 37],
+      "addke1_optional": true,
+      "addke2": [35],
+      "description": "Transition proposal: ML-KEM offered but optional (NONE offered)."
+    },
+    {
+      "name": "ike-aes256gcm-prfsha384-ecp384",
+      "encryption_algorithms": ["aes-256-gcm"],
+      "prf_algorithms": ["prf-hmac-sha384"],
+      "key_exchange_methods": [20],
+      "lifetime_seconds": 86400,
+      "description": "Classical AEAD proposal, FortiGate compatible."
+    },
+    {
+      "name": "ike-aes256cbc-sha256-modp2048",
+      "encryption_algorithms": ["aes-256-cbc"],
+      "integrity_algorithms": ["hmac-sha256", "hmac-sha1"],
+      "prf_algorithms": ["prf-hmac-sha256"],
+      "key_exchange_methods": [14],
+      "rekey_jitter_seconds": 1800,
+      "description": "Legacy non-AEAD proposal (deprecated SHA-1 / MODP-2048 shown as warnings).",
+      "_patch": { "lifetime_seconds": 14400 }
+    },
+    {
+      "name": "ike-v1-aes256-sha256-ecp384",
+      "ike_version": 1,
+      "encryption_algorithms": ["aes-256-cbc"],
+      "integrity_algorithms": ["hmac-sha256"],
+      "key_exchange_methods": [20],
+      "description": "IKEv1 proposal for a legacy peer."
+    }
+  ],
+  "plugins/vpnaas/ike-policies/": [
+    {
+      "name": "ikev2-cert-eap-pq",
+      "proposals": ["ike-aes256gcm-prfsha384-x25519-mlkem768", "ike-aes256gcm-prfsha512-x25519-mlkem-optional"],
+      "peer_auth_type": "certificate",
+      "certificate_auth_method": "digital-signature",
+      "signature_scheme": "rsa-pss",
+      "signature_hash": "sha2-384",
+      "user_authentication": "replaces-remote-peer-auth",
+      "description": "Remote access: gateway certificate, users via EAP (AAA)."
+    },
+    {
+      "name": "ikev2-cert-ppk",
+      "proposals": ["ike-aes256gcm-prfsha384-ecp384"],
+      "peer_auth_type": "certificate",
+      "certificate_auth_method": "digital-signature",
+      "signature_scheme": "ml-dsa-65",
+      "signature_hash": "identity",
+      "ppk_enabled": true,
+      "description": "Site-to-site: ML-DSA certificates + RFC 8784 PPK."
+    },
+    {
+      "name": "ikev2-psk-s2s",
+      "proposals": ["ike-aes256gcm-prfsha384-ecp384", "ike-aes256cbc-sha256-modp2048"],
+      "peer_auth_type": "psk",
+      "reauth_time_seconds": 0,
+      "optional": { "owner": "network-operations" }
+    },
+    {
+      "name": "ikev1-psk-legacy",
+      "ike_version": 1,
+      "ike_mode": "main",
+      "proposals": ["ike-v1-aes256-sha256-ecp384"],
+      "peer_auth_type": "psk",
+      "strict_proposals": false
+    }
+  ],
+  "plugins/vpnaas/ipsec-proposals/": [
+    {
+      "name": "esp-aes256gcm16-x25519-mlkem768",
+      "encryption_algorithms": ["aes-256-gcm"],
+      "pfs_key_exchange_methods": [31],
+      "addke1": [36],
+      "esn": "esn",
+      "description": "Post-quantum Child SA."
+    },
+    {
+      "name": "esp-aes256gcm16-ecp384",
+      "encryption_algorithms": ["aes-256-gcm", "aes-128-gcm"],
+      "pfs_key_exchange_methods": [20]
+    },
+    {
+      "name": "esp-aes256-sha256-modp2048",
+      "encryption_algorithms": ["aes-256-cbc"],
+      "integrity_algorithms": ["hmac-sha256"],
+      "pfs_key_exchange_methods": [14],
+      "esn": "both"
+    },
+    {
+      "name": "esp-aes256gcm16-nopfs",
+      "encryption_algorithms": ["aes-256-gcm"],
+      "description": "No PFS (shown as a warning)."
+    },
+    {
+      "name": "ah-sha512",
+      "protocol": "ah",
+      "integrity_algorithms": ["hmac-sha512"],
+      "pfs_key_exchange_methods": [21]
+    }
+  ],
+  "plugins/vpnaas/ipsec-policies/": [
+    {
+      "name": "child-aead-pq-1h",
+      "proposals": ["esp-aes256gcm16-x25519-mlkem768", "esp-aes256gcm16-ecp384"],
+      "lifetime_seconds": 3600,
+      "replay_window": 1024,
+      "description": "Preferred PQ proposal, classical fallback."
+    },
+    {
+      "name": "child-legacy-8h",
+      "proposals": ["esp-aes256-sha256-modp2048"],
+      "lifetime_seconds": 28800,
+      "lifetime_kilobytes": 4000000,
+      "rekey_jitter_seconds": 360,
+      "tfc_padding": 0
+    },
+    {
+      "name": "child-ah-no-replay",
+      "proposals": ["ah-sha512"],
+      "replay_window": 0,
+      "strict_proposals": false,
+      "description": "Anti-replay disabled (shown as a warning)."
+    }
+  ]
+}

@@ -1,45 +1,28 @@
 from netbox.api.viewsets import NetBoxModelViewSet
-from ..models import (
-    DNS, IPv4Routes, IPv6Routes, IPSecProfile, TLSProfile,
-    Termination, RemoteAccessTunnel
-)
-from .serializers import (
-    DNSSerializer, IPv4RoutesSerializer, IPv6RoutesSerializer,
-    IPSecProfileSerializer, TLSProfileSerializer, TerminationSerializer,
-    RemoteAccessTunnelSerializer
-)
+
+from .. import filtersets, models
+from . import serializers
 
 
-class DNSViewSet(NetBoxModelViewSet):
-    queryset = DNS.objects.all()
-    serializer_class = DNSSerializer
+class IKEProposalViewSet(NetBoxModelViewSet):
+    queryset = models.IKEProposal.objects.prefetch_related('tags')
+    serializer_class = serializers.IKEProposalSerializer
+    filterset_class = filtersets.IKEProposalFilterSet
 
 
-class IPv4RoutesViewSet(NetBoxModelViewSet):
-    queryset = IPv4Routes.objects.all()
-    serializer_class = IPv4RoutesSerializer
+class IKEPolicyViewSet(NetBoxModelViewSet):
+    queryset = models.IKEPolicy.objects.prefetch_related('tags')
+    serializer_class = serializers.IKEPolicySerializer
+    filterset_class = filtersets.IKEPolicyFilterSet
 
 
-class IPv6RoutesViewSet(NetBoxModelViewSet):
-    queryset = IPv6Routes.objects.all()
-    serializer_class = IPv6RoutesSerializer
+class IPsecProposalViewSet(NetBoxModelViewSet):
+    queryset = models.IPsecProposal.objects.prefetch_related('tags')
+    serializer_class = serializers.IPsecProposalSerializer
+    filterset_class = filtersets.IPsecProposalFilterSet
 
 
-class IPSecProfileViewSet(NetBoxModelViewSet):
-    queryset = IPSecProfile.objects.all()
-    serializer_class = IPSecProfileSerializer
-
-
-class TLSProfileViewSet(NetBoxModelViewSet):
-    queryset = TLSProfile.objects.all()
-    serializer_class = TLSProfileSerializer
-
-
-class TerminationViewSet(NetBoxModelViewSet):
-    queryset = Termination.objects.all()
-    serializer_class = TerminationSerializer
-
-
-class RemoteAccessTunnelViewSet(NetBoxModelViewSet):
-    queryset = RemoteAccessTunnel.objects.all()
-    serializer_class = RemoteAccessTunnelSerializer
+class IPsecPolicyViewSet(NetBoxModelViewSet):
+    queryset = models.IPsecPolicy.objects.prefetch_related('tags')
+    serializer_class = serializers.IPsecPolicySerializer
+    filterset_class = filtersets.IPsecPolicyFilterSet

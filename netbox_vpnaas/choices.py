@@ -1,0 +1,458 @@
+"""
+Pre-defined choice sets (security spec §7, Rule 1.2).
+
+Every crypto choice carries static metadata (IANA ID, strongSwan / FortiGate keyword, security status and
+flags) in one place — `Choice` below. Filtering (forms / API), validation (models), compliance and config
+rendering all read it from here; it is never duplicated elsewhere.
+
+Values that already exist in NetBox core (vpn/choices.py) are kept 1:1 and marked `core=True`.
+"""
+
+from dataclasses import dataclass, field
+
+from utilities.choices import ChoiceSet
+
+#
+# Security status
+#
+
+
+class SecurityStatusChoices(ChoiceSet):
+    RECOMMENDED = 'recommended'
+    ACCEPTABLE = 'acceptable'
+    DEPRECATED = 'deprecated'
+    FORBIDDEN = 'forbidden'
+
+    CHOICES = [
+        (RECOMMENDED, 'Recommended', 'green'),
+        (ACCEPTABLE, 'Acceptable', 'yellow'),
+        (DEPRECATED, 'Deprecated', 'orange'),
+        (FORBIDDEN, 'Forbidden', 'red'),
+    ]
+
+    # Lower rank = stronger. "Status X or better" means rank <= rank(X).
+    RANK = {RECOMMENDED: 10, ACCEPTABLE: 20, DEPRECATED: 30, FORBIDDEN: 40}
+
+
+STATUS_COLORS = {value: color for value, _label, color in SecurityStatusChoices.CHOICES}
+
+
+@dataclass(frozen=True)
+class Choice:
+    """One pre-defined choice and its static metadata."""
+
+    value: object
+    label: str
+    status: str
+    iana: int | None = None
+    strongswan: str | None = None  # None = not supported on strongSwan
+    fortigate: str | None = None  # None = not supported on FortiGate
+    flags: frozenset = field(default_factory=frozenset)
+    core: bool = False
+    note: str = ''
+
+    def has(self, flag):
+        return flag in self.flags
+
+
+def _c(value, label, status, iana=None, strongswan=None, fortigate=None, flags=(), core=False, note=''):
+    return Choice(value, label, status, iana, strongswan, fortigate, frozenset(flags), core, note)
+
+
+class MetaChoiceSet(ChoiceSet):
+    """A ChoiceSet whose CHOICES are generated from ITEMS (a tuple of `Choice`)."""
+
+    ITEMS = ()
+    CHOICES = []
+    META = {}
+
+    @classmethod
+    def get(cls, value):
+        """The `Choice` for value, or None for an unknown value."""
+        return cls.META.get(value)
+
+    @classmethod
+    def offered(cls, *flags):
+        """(value, label) pairs a form / API may offer: never forbidden ones (Rule 1.2), optionally only those
+        carrying every flag in `flags`."""
+        return [
+            (item.value, item.label)
+            for item in cls.ITEMS
+            if item.status != SecurityStatusChoices.FORBIDDEN and all(item.has(f) for f in flags)
+        ]
+
+    @classmethod
+    def values_with(cls, *flags):
+        return {item.value for item in cls.ITEMS if all(item.has(f) for f in flags)}
+
+    @classmethod
+    def label(cls, value):
+        item = cls.META.get(value)
+        return item.label if item else str(value)
+
+
+def _choices(items):
+    return [(item.value, item.label, STATUS_COLORS[item.status]) for item in items]
+
+
+def _meta(items):
+    return {item.value: item for item in items}
+
+
+R = SecurityStatusChoices.RECOMMENDED
+A = SecurityStatusChoices.ACCEPTABLE
+D = SecurityStatusChoices.DEPRECATED
+F = SecurityStatusChoices.FORBIDDEN
+
+#
+# Shared by all VPN types
+#
+
+
+class PeerAuthTypeChoices(MetaChoiceSet):
+    """How the VPN peers authenticate each other (Rule 1.5). Flags: ipsec, openvpn."""
+
+    CERTIFICATE = 'certificate'
+    PSK = 'psk'
+
+    ITEMS = (
+        _c(CERTIFICATE, 'Certificate (X.509)', R, flags=('ipsec', 'openvpn')),
+        _c(PSK, 'Pre-Shared Key', A, flags=('ipsec',)),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+class UserAuthenticationModeChoices(MetaChoiceSet):
+    """Whether users authenticate in addition to / instead of the remote peer (details: AAA section)."""
+
+    NONE = 'none'
+    IN_ADDITION = 'in-addition-to-peer-auth'
+    REPLACES_REMOTE = 'replaces-remote-peer-auth'
+
+    ITEMS = (
+        _c(NONE, 'No user authentication (site-to-site / device only)', R, flags=('ipsec', 'openvpn')),
+        _c(
+            IN_ADDITION,
+            'Peer auth + user auth (IKEv2 RFC 4739 / OpenVPN cert + user-pass)',
+            R,
+            flags=('ipsec', 'openvpn'),
+        ),
+        _c(
+            REPLACES_REMOTE,
+            'User auth only on remote side (IKEv2 EAP-only / OpenVPN no client cert)',
+            A,
+            flags=('ipsec', 'openvpn'),
+        ),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+class UserAuthTransportChoices(ChoiceSet):
+    """Read-only AAA contract value exposed by every security profile."""
+
+    IKEV2_EAP = 'ikev2-eap'
+    OPENVPN_USER_PASS = 'openvpn-user-pass'
+
+    CHOICES = [
+        (IKEV2_EAP, 'IKEv2 EAP'),
+        (OPENVPN_USER_PASS, 'OpenVPN user/password'),
+    ]
+
+
+#
+# IPsec – generic
+#
+
+
+class IKEVersionChoices(ChoiceSet):
+    """Values kept 1:1 with NetBox core (integers)."""
+
+    VERSION_1 = 1
+    VERSION_2 = 2
+
+    CHOICES = [
+        (VERSION_1, 'IKEv1'),
+        (VERSION_2, 'IKEv2'),
+    ]
+
+
+class IKEModeChoices(ChoiceSet):
+    MAIN = 'main'
+    AGGRESSIVE = 'aggressive'
+
+    CHOICES = [
+        (MAIN, 'Main'),
+        (AGGRESSIVE, 'Aggressive'),
+    ]
+
+
+class IPsecProtocolChoices(ChoiceSet):
+    ESP = 'esp'
+    AH = 'ah'
+
+    CHOICES = [
+        (ESP, 'ESP'),
+        (AH, 'AH'),
+    ]
+
+
+class ESNChoices(ChoiceSet):
+    ESN = 'esn'
+    NOESN = 'noesn'
+    BOTH = 'both'
+
+    CHOICES = [
+        (ESN, 'ESN'),
+        (NOESN, 'No ESN'),
+        (BOTH, 'Both (ESN + no ESN)'),
+    ]
+
+
+class TargetPlatformChoices(ChoiceSet):
+    STRONGSWAN = 'strongswan'
+    FORTIGATE = 'fortigate'
+    GENERIC = 'generic'
+
+    CHOICES = [
+        (STRONGSWAN, 'strongSwan'),
+        (FORTIGATE, 'FortiGate'),
+        (GENERIC, 'Generic'),
+    ]
+
+
+#
+# IPsec – algorithms (security spec §7.1)
+#
+
+
+class EncryptionAlgorithmChoices(MetaChoiceSet):
+    """Flags: aead, icv16 / icv12 / icv8, ike, ikev1, esp, integrity-only."""
+
+    ITEMS = (
+        _c('aes-128-cbc', 'AES-128-CBC', A, 12, 'aes128', 'aes128', ('ike', 'ikev1', 'esp'), core=True),
+        _c('aes-192-cbc', 'AES-192-CBC', A, 12, 'aes192', 'aes192', ('ike', 'ikev1', 'esp'), core=True),
+        _c('aes-256-cbc', 'AES-256-CBC', A, 12, 'aes256', 'aes256', ('ike', 'ikev1', 'esp'), core=True),
+        _c('aes-128-ctr', 'AES-128-CTR', A, 13, 'aes128ctr', None, ('ike', 'esp')),
+        _c('aes-256-ctr', 'AES-256-CTR', A, 13, 'aes256ctr', None, ('ike', 'esp')),
+        _c('aes-128-ccm-16', 'AES-128-CCM-16', A, 16, 'aes128ccm16', None, ('aead', 'icv16', 'ike', 'esp')),
+        _c('aes-256-ccm-16', 'AES-256-CCM-16', A, 16, 'aes256ccm16', None, ('aead', 'icv16', 'ike', 'esp')),
+        _c('aes-128-gcm', 'AES-128-GCM-16', R, 20, 'aes128gcm16', 'aes128gcm', ('aead', 'icv16', 'ike', 'esp'), True),
+        _c('aes-192-gcm', 'AES-192-GCM-16', A, 20, 'aes192gcm16', None, ('aead', 'icv16', 'ike', 'esp'), core=True),
+        _c('aes-256-gcm', 'AES-256-GCM-16', R, 20, 'aes256gcm16', 'aes256gcm', ('aead', 'icv16', 'ike', 'esp'), True),
+        _c('aes-256-gcm-12', 'AES-256-GCM-12', A, 19, 'aes256gcm12', None, ('aead', 'icv12', 'ike', 'esp')),
+        _c('aes-256-gcm-8', 'AES-256-GCM-8', D, 18, 'aes256gcm8', None, ('aead', 'icv8', 'ike', 'esp')),
+        _c(
+            'aes-256-gmac',
+            'AES-256-GMAC',
+            A,
+            21,
+            'aes256gmac',
+            None,
+            ('aead', 'esp', 'integrity-only'),
+            note='Integrity only, no confidentiality',
+        ),
+        _c(
+            'chacha20-poly1305',
+            'ChaCha20-Poly1305',
+            R,
+            28,
+            'chacha20poly1305',
+            'chacha20poly1305',
+            ('aead', 'icv16', 'ike', 'esp'),
+        ),
+        _c('camellia-256-cbc', 'Camellia-256-CBC', A, 23, 'camellia256', None, ('ike', 'esp')),
+        _c('aria-256', 'ARIA-256', A, None, None, 'aria256', ('ike', 'ikev1', 'esp')),
+        _c('seed', 'SEED', D, None, None, 'seed', ('ike', 'ikev1', 'esp')),
+        _c('3des-cbc', '3DES-CBC', F, 3, '3des', '3des', ('ike', 'ikev1', 'esp'), core=True),
+        _c('des-cbc', 'DES-CBC', F, 2, 'des', 'des', ('ike', 'ikev1', 'esp'), core=True),
+        _c('null', 'NULL', F, 11, 'null', 'null', ('esp',), note='Lab use only'),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+    NULL = 'null'
+
+
+class IntegrityAlgorithmChoices(MetaChoiceSet):
+    """NetBox core name: AuthenticationAlgorithmChoices (existing values kept). Flags: ike, esp."""
+
+    ITEMS = (
+        _c('hmac-sha256', 'HMAC-SHA2-256-128', R, 12, 'sha256', 'sha256', ('ike', 'esp'), core=True),
+        _c('hmac-sha384', 'HMAC-SHA2-384-192', R, 13, 'sha384', 'sha384', ('ike', 'esp'), core=True),
+        _c('hmac-sha512', 'HMAC-SHA2-512-256', R, 14, 'sha512', 'sha512', ('ike', 'esp'), core=True),
+        _c(
+            'hmac-sha256-96',
+            'HMAC-SHA2-256-96',
+            D,
+            None,
+            'sha256_96',
+            None,
+            ('esp',),
+            note='Legacy Linux draft truncation',
+        ),
+        _c('aes-xcbc-96', 'AES-XCBC-96', A, 5, 'aesxcbc', None, ('ike', 'esp')),
+        _c('aes-cmac-96', 'AES-CMAC-96', A, 8, 'aescmac', None, ('ike', 'esp')),
+        _c('hmac-sha1', 'HMAC-SHA1-96', D, 2, 'sha1', 'sha1', ('ike', 'esp'), core=True),
+        _c('hmac-md5', 'HMAC-MD5-96', F, 1, 'md5', 'md5', ('ike', 'esp'), core=True),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+class PrfAlgorithmChoices(MetaChoiceSet):
+    ITEMS = (
+        _c('prf-hmac-sha256', 'PRF-HMAC-SHA2-256', R, 5, 'prfsha256', 'prfsha256'),
+        _c('prf-hmac-sha384', 'PRF-HMAC-SHA2-384', R, 6, 'prfsha384', 'prfsha384'),
+        _c('prf-hmac-sha512', 'PRF-HMAC-SHA2-512', R, 7, 'prfsha512', 'prfsha512'),
+        _c('prf-aes128-xcbc', 'PRF-AES128-XCBC', A, 4, 'prfaesxcbc', None),
+        _c('prf-aes128-cmac', 'PRF-AES128-CMAC', A, 8, 'prfaescmac', None),
+        _c('prf-hmac-sha1', 'PRF-HMAC-SHA1', D, 2, 'prfsha1', 'prfsha1'),
+        _c('prf-hmac-md5', 'PRF-HMAC-MD5', F, 1, 'prfmd5', None),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+# FortiGate configures ML-KEM only as an additional key exchange (addkeN), never as the primary DH group.
+_ADDKE = 'addke'
+
+
+class KeyExchangeMethodChoices(MetaChoiceSet):
+    """
+    NetBox core name: DHGroupChoices — existing integer values 1–34 kept, ML-KEM added as 35–37 (same IANA
+    Transform Type 4 registry). Flags: family (modp / ecp / ...), primary (allowed in IKE_SA_INIT / as PFS
+    group), pq (post-quantum).
+    """
+
+    ITEMS = (
+        _c(1, 'Group 1 (MODP-768)', F, 1, 'modp768', '1', ('modp', 'primary'), core=True),
+        _c(2, 'Group 2 (MODP-1024)', F, 2, 'modp1024', '2', ('modp', 'primary'), core=True),
+        _c(5, 'Group 5 (MODP-1536)', F, 5, 'modp1536', '5', ('modp', 'primary'), core=True),
+        _c(14, 'Group 14 (MODP-2048)', D, 14, 'modp2048', '14', ('modp', 'primary'), core=True),
+        _c(15, 'Group 15 (MODP-3072)', A, 15, 'modp3072', '15', ('modp', 'primary'), core=True),
+        _c(16, 'Group 16 (MODP-4096)', A, 16, 'modp4096', '16', ('modp', 'primary'), core=True),
+        _c(17, 'Group 17 (MODP-6144)', A, 17, 'modp6144', '17', ('modp', 'primary'), core=True),
+        _c(18, 'Group 18 (MODP-8192)', A, 18, 'modp8192', '18', ('modp', 'primary'), core=True),
+        _c(19, 'Group 19 (ECP-256)', A, 19, 'ecp256', '19', ('ecp', 'primary'), core=True),
+        _c(20, 'Group 20 (ECP-384)', R, 20, 'ecp384', '20', ('ecp', 'primary'), core=True),
+        _c(21, 'Group 21 (ECP-521)', R, 21, 'ecp521', '21', ('ecp', 'primary'), core=True),
+        _c(22, 'Group 22 (MODP-1024-S160)', F, 22, 'modp1024s160', None, ('modp-subgroup', 'primary'), core=True),
+        _c(23, 'Group 23 (MODP-2048-S224)', F, 23, 'modp2048s224', None, ('modp-subgroup', 'primary'), core=True),
+        _c(24, 'Group 24 (MODP-2048-S256)', D, 24, 'modp2048s256', None, ('modp-subgroup', 'primary'), core=True),
+        _c(25, 'Group 25 (ECP-192)', F, 25, 'ecp192', None, ('ecp', 'primary'), core=True),
+        _c(26, 'Group 26 (ECP-224)', D, 26, 'ecp224', None, ('ecp', 'primary'), core=True),
+        _c(27, 'Group 27 (BP-224)', D, 27, 'ecp224bp', '27', ('ecp-brainpool', 'primary'), core=True),
+        _c(28, 'Group 28 (BP-256)', A, 28, 'ecp256bp', '28', ('ecp-brainpool', 'primary'), core=True),
+        _c(29, 'Group 29 (BP-384)', R, 29, 'ecp384bp', '29', ('ecp-brainpool', 'primary'), core=True),
+        _c(30, 'Group 30 (BP-512)', R, 30, 'ecp512bp', '30', ('ecp-brainpool', 'primary'), core=True),
+        _c(31, 'Group 31 (Curve25519)', R, 31, 'x25519', '31', ('ecx', 'primary'), core=True),
+        _c(32, 'Group 32 (Curve448)', R, 32, 'x448', '32', ('ecx', 'primary'), core=True),
+        _c(33, 'Group 33 (GOST-256)', F, 33, None, None, ('other', 'primary'), core=True),
+        _c(34, 'Group 34 (GOST-512)', F, 34, None, None, ('other', 'primary'), core=True),
+        _c(35, 'ML-KEM-512', A, 35, 'mlkem512', _ADDKE, ('ml-kem', 'primary', 'pq'), note='NIST cat. 1'),
+        _c(36, 'ML-KEM-768', R, 36, 'mlkem768', _ADDKE, ('ml-kem', 'primary', 'pq'), note='NIST cat. 3'),
+        _c(
+            37,
+            'ML-KEM-1024',
+            R,
+            37,
+            'mlkem1024',
+            _ADDKE,
+            ('ml-kem', 'pq'),
+            note='NIST cat. 5 – not primary (IKE_SA_INIT size, no fragmentation)',
+        ),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+class AuthenticationMethodChoices(MetaChoiceSet):
+    """
+    IKE PEER authentication methods only (Rule 1.5); EAP / XAuth belong to the AAA section.
+    "preshared-keys" is used internally when peer_auth_type == psk; "signature" methods are selectable when
+    peer_auth_type == certificate. Flags: psk / signature / null (category), ikev1, ikev2.
+    """
+
+    PRESHARED_KEYS = 'preshared-keys'
+    DIGITAL_SIGNATURE = 'digital-signature'
+    ECDSA_P256 = 'ecdsa-p256'
+    ECDSA_P384 = 'ecdsa-p384'
+    ECDSA_P521 = 'ecdsa-p521'
+
+    ITEMS = (
+        _c(PRESHARED_KEYS, 'Pre-Shared Key', A, 2, 'psk', 'psk', ('psk', 'ikev1', 'ikev2'), core=True),
+        _c(
+            'certificates',
+            'Certificate (generic)',
+            A,
+            None,
+            'pubkey',
+            'signature',
+            ('signature', 'ikev1', 'ikev2'),
+            core=True,
+            note='Kept for core compatibility',
+        ),
+        _c(
+            'rsa-signatures',
+            'RSA Signature (PKCS#1 v1.5)',
+            D,
+            1,
+            'rsa',
+            'signature',
+            ('signature', 'ikev1', 'ikev2'),
+            core=True,
+        ),
+        _c('dsa-signatures', 'DSS Signature', F, 3, None, None, ('signature', 'ikev1', 'ikev2'), core=True),
+        _c(ECDSA_P256, 'ECDSA SHA-256 P-256', A, 9, 'ecdsa-256', 'signature', ('signature', 'ikev2')),
+        _c(ECDSA_P384, 'ECDSA SHA-384 P-384', R, 10, 'ecdsa-384', 'signature', ('signature', 'ikev2')),
+        _c(ECDSA_P521, 'ECDSA SHA-512 P-521', R, 11, 'ecdsa-521', 'signature', ('signature', 'ikev2')),
+        _c(
+            DIGITAL_SIGNATURE,
+            'Digital Signature (RFC 7427)',
+            R,
+            14,
+            'pubkey',
+            'signature',
+            ('signature', 'ikev2'),
+            note='RSA-PSS, Ed25519/448, ML-DSA',
+        ),
+        _c('null', 'NULL Authentication', F, 13, 'null', None, ('null', 'ikev2'), note='Never offered'),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+class SignatureSchemeChoices(MetaChoiceSet):
+    """Shared by IPsec (IKE auth) and OpenVPN (certificate policy). Flags: openvpn, ml-dsa."""
+
+    RSA_PKCS1 = 'rsa-pkcs1'
+    RSA_PSS = 'rsa-pss'
+    ECDSA = 'ecdsa'
+    ED25519 = 'ed25519'
+    ED448 = 'ed448'
+
+    ITEMS = (
+        _c(RSA_PKCS1, 'RSA-PKCS1v1.5', D, flags=('openvpn',)),
+        _c(RSA_PSS, 'RSA-PSS', R, flags=('openvpn',)),
+        _c(ECDSA, 'ECDSA', R, flags=('openvpn',)),
+        _c(ED25519, 'Ed25519', R, flags=('openvpn',)),
+        _c(ED448, 'Ed448', R, flags=('openvpn',)),
+        _c('ml-dsa-44', 'ML-DSA-44', A, flags=('openvpn', 'ml-dsa'), note='OpenSSL >= 3.5'),
+        _c('ml-dsa-65', 'ML-DSA-65', R, flags=('openvpn', 'ml-dsa'), note='OpenSSL >= 3.5'),
+        _c('ml-dsa-87', 'ML-DSA-87', R, flags=('openvpn', 'ml-dsa'), note='OpenSSL >= 3.5'),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+class SignatureHashChoices(MetaChoiceSet):
+    ITEMS = (
+        _c('sha2-256', 'SHA2-256', R),
+        _c('sha2-384', 'SHA2-384', R),
+        _c('sha2-512', 'SHA2-512', R),
+        _c('identity', 'Identity', R, note='Required for Ed25519/Ed448 and ML-DSA'),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)

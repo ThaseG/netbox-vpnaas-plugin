@@ -1,0 +1,113 @@
+"""Edit forms through the real views: hidden fields are cleared, ordered fields keep the submitted order."""
+
+from django.test import TestCase
+from django.urls import reverse
+from users.models import User
+
+from netbox_vpnaas.forms import IKEPolicyForm, IKEProposalForm
+from netbox_vpnaas.models import IKEPolicy, IKEProposal, IPsecPolicy
+
+from .helpers import make_ike_policy, make_ike_proposal, make_ipsec_proposal
+
+
+class ViewsTestCase(TestCase):
+    def setUp(self):
+        self.client.force_login(User.objects.create_superuser(username='ui-admin', password='x'))
+
+    def post(self, name, data, *args):
+        return self.client.post(reverse(f'plugins:netbox_vpnaas:{name}', args=args), data)
+
+    def test_create_ike_proposal_clears_hidden_fields(self):
+        response = self.post(
+            'ikeproposal_add',
+            {
+                'name': 'ui-proposal',
+                'ike_version': '2',
+                'encryption_algorithms': ['chacha20-poly1305', 'aes-256-gcm'],
+                'integrity_algorithms': ['hmac-sha256'],  # hidden by the AEAD ciphers -> dropped
+                'prf_algorithms': ['prf-hmac-sha512'],
+                'key_exchange_methods': ['32', '31'],
+                'addke1': ['36'],
+                'addke3': ['37'],  # hidden while addke2 is empty -> dropped
+                'lifetime_seconds': '28800',
+            },
+        )
+        self.assertEqual(response.status_code, 302, response.content.decode()[:2000])
+        proposal = IKEProposal.objects.get(name='ui-proposal')
+        self.assertEqual(proposal.encryption_algorithms, ['chacha20-poly1305', 'aes-256-gcm'])
+        self.assertEqual(proposal.key_exchange_methods, [32, 31])
+        self.assertIsNone(proposal.integrity_algorithms)
+        self.assertIsNone(proposal.addke3)
+        self.assertIs(proposal.addke1_optional, False)
+
+    def test_invalid_ike_proposal_rerenders(self):
+        response = self.post(
+            'ikeproposal_add',
+            {
+                'name': 'bad',
+                'ike_version': '2',
+                'encryption_algorithms': ['aes-256-cbc'],
+                'key_exchange_methods': ['31'],
+                'lifetime_seconds': '28800',
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(IKEProposal.objects.filter(name='bad').exists())
+
+    def test_ike_policy_keeps_proposal_order(self):
+        a = make_ike_proposal('a')
+        b = make_ike_proposal('b')
+        response = self.post(
+            'ikepolicy_add',
+            {
+                'name': 'ui-policy',
+                'ike_version': '2',
+                'proposals': [str(b.pk), str(a.pk)],
+                'strict_proposals': 'on',
+                'peer_auth_type': 'psk',
+                'certificate_auth_method': 'digital-signature',  # hidden for PSK -> dropped
+                'user_authentication': 'none',
+            },
+        )
+        self.assertEqual(response.status_code, 302, response.content.decode()[:2000])
+        policy = IKEPolicy.objects.get(name='ui-policy')
+        self.assertEqual(policy.ordered_proposals, [b, a])
+        self.assertIsNone(policy.certificate_auth_method)
+
+        # Re-ordering through the edit view.
+        response = self.post(
+            'ikepolicy_edit',
+            {
+                'name': 'ui-policy',
+                'ike_version': '2',
+                'proposals': [str(a.pk), str(b.pk)],
+                'peer_auth_type': 'psk',
+                'user_authentication': 'none',
+            },
+            policy.pk,
+        )
+        self.assertEqual(response.status_code, 302, response.content.decode()[:2000])
+        self.assertEqual(policy.ordered_proposals, [a, b])
+
+    def test_ipsec_policy_form(self):
+        esp = make_ipsec_proposal('esp')
+        response = self.post(
+            'ipsecpolicy_add',
+            {'name': 'child', 'proposals': [str(esp.pk)], 'lifetime_seconds': '3600', 'replay_window': '64'},
+        )
+        self.assertEqual(response.status_code, 302, response.content.decode()[:2000])
+        self.assertEqual(IPsecPolicy.objects.get().ordered_proposals, [esp])
+
+    def test_edit_form_renders_stored_order(self):
+        proposal = make_ike_proposal('ordered', encryption_algorithms=['chacha20-poly1305', 'aes-128-gcm'])
+        html = str(IKEProposalForm(instance=proposal)['encryption_algorithms'])
+        self.assertLess(html.index('value="chacha20-poly1305"'), html.index('value="aes-128-gcm"'))
+        self.assertNotIn('3des-cbc', html)  # forbidden values are never offered
+
+        a = make_ike_proposal('a')
+        b = make_ike_proposal('b')
+        policy = make_ike_policy(proposals=[b, a])
+        form = IKEPolicyForm(instance=policy)
+        self.assertEqual(form.initial['proposals'], [b.pk, a.pk])
+        html = str(form['proposals'])
+        self.assertLess(html.index(f'value="{b.pk}"'), html.index(f'value="{a.pk}"'))
