@@ -5,7 +5,8 @@
 {% comment %}
   Shared detail page for every VPNaaS object. The view supplies `sections` — a list of
   (title, [(label, value), ...]) with values already rendered (see views.py) — plus optional
-  `related_title` / `related_table`. Warnings come from the model's `warnings` property.
+  `related_title` / `related_table` (+ `related_add_url` for an "Add" button). Pages add content through the
+  `extra_content` block (e.g. vpnservice.html). Warnings come from the model's `warnings` property.
 {% endcomment %}
 
 {% block content %}
@@ -51,11 +52,19 @@
       </div>
     </div>
   </div>
+  {% block extra_content %}{% endblock extra_content %}
   {% if related_table %}
     <div class="row mb-3">
       <div class="col col-md-12">
         <div class="card">
-          <h2 class="card-header">{{ related_title }}</h2>
+          <h2 class="card-header">
+            {{ related_title }}
+            {% if related_add_url %}
+              <a href="{{ related_add_url }}" class="btn btn-sm btn-primary float-end">
+                <i class="mdi mdi-plus-thick"></i> Add
+              </a>
+            {% endif %}
+          </h2>
           {% render_table related_table %}
         </div>
       </div>

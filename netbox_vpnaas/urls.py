@@ -22,4 +22,18 @@ urlpatterns = (
     *model_urls('ipsec-policies', 'ipsecpolicy'),
     *model_urls('compliance-baselines', 'compliancebaseline'),
     *model_urls('ipsec-profiles', 'ipsecprofile'),
+    *model_urls('openvpn-tls-profiles', 'openvpntlsprofile'),
+    *model_urls('openvpn-data-channel-profiles', 'openvpndatachannelprofile'),
+    *model_urls('openvpn-profiles', 'openvpnprofile'),
+    # AAA
+    *model_urls('authentication', 'authentication'),
+    *model_urls('authorization', 'authorization'),
+    *model_urls('accounting', 'accounting'),
+    *model_urls('profiles', 'aaaprofile'),
+    # Connection Profile
+    *model_urls('connection-profiles', 'connectionprofile'),
+    *model_urls('gateways', 'vpngateway'),
+    # VPN
+    *model_urls('vpns', 'vpn'),
+    *model_urls('vpn-services', 'vpnservice'),
 )

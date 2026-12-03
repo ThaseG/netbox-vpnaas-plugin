@@ -222,6 +222,8 @@ class ComplianceBaseline(HiddenFieldsMixin, VPNaaSModel):
             if getattr(self, name) == 0:
                 v.add(name, 'Must be greater than 0 (leave empty for no limit).')
 
+        if self.pk and not self.applies_to_openvpn() and self.openvpn_profiles.exists():
+            v.add('applies_to', f'Used by OpenVPN profiles: {names(self.openvpn_profiles.all())}.')
         if self.pk:
             profiles = self.ipsec_profiles.all()
             if VPNProtocolChoices.IPSEC not in (self.applies_to or []) and profiles.exists():
@@ -236,6 +238,9 @@ class ComplianceBaseline(HiddenFieldsMixin, VPNaaSModel):
 
     def applies_to_ipsec(self):
         return VPNProtocolChoices.IPSEC in (self.applies_to or [])
+
+    def applies_to_openvpn(self):
+        return VPNProtocolChoices.OPENVPN in (self.applies_to or [])
 
 
 def names(queryset):
@@ -348,6 +353,7 @@ class IPsecProfile(VPNaaSModel):
     last_evaluated = models.DateTimeField(blank=True, null=True, editable=False, verbose_name='Last Evaluated')
 
     url_name = 'ipsecprofile'
+    profile_type = 'ipsec'
     clone_fields = ('ike_policy', 'ipsec_policy', 'compliance_baseline', 'target_platform', 'status')
 
     class Meta(VPNaaSModel.Meta):
@@ -372,6 +378,21 @@ class IPsecProfile(VPNaaSModel):
                 v.add('ike_policy', 'The compliance baseline does not allow IKEv1.')
         for issue in platform_issues(self.target_platform, ike_policy, ipsec_policy):
             v.add('target_platform', issue)
+
+        if self.pk:
+            from .vpn import platform_mismatch
+
+            for vpn in self.vpns.select_related('cp', 'aaa'):
+                for gateway in vpn.cp.gateways.all():
+                    problem = platform_mismatch(self, gateway)
+                    if problem:
+                        v.add('target_platform', f'VPN {vpn}: {problem}')
+                if ike_policy is not None:
+                    wrong = [
+                        a for a in vpn.aaa.authentications.all() if a.authentication_type != ike_policy.peer_auth_type
+                    ]
+                    if wrong:
+                        v.add('ike_policy', f'VPN {vpn} authenticates with {names(wrong)} (AAA).')
 
         if v.errors:
             raise ValidationError(v.errors)
@@ -422,8 +443,8 @@ class IPsecProfile(VPNaaSModel):
 
     @property
     def used_by(self):
-        """Number of VPN objects referencing this profile. The VPN section isn't implemented yet."""
-        return 0
+        """Number of VPNs referencing this profile (they PROTECT it from deletion)."""
+        return self.vpns.count() if self.pk else 0
 
     @property
     def warnings(self):

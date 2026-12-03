@@ -6,9 +6,8 @@ security profiles (including post-quantum options), AAA, connection profiles, VP
 The plugin's Django app label is `netbox_vpnaas`. In NetBox it appears as **VPNaaS**, and its pages live under
 `/plugins/vpnaas/` (REST API: `/api/plugins/vpnaas/`).
 
-> **Status: early development (0.3.x).** The **Security → IPsec** part is complete: IKE / IPsec proposals and
-> policies, compliance baselines and IPsec profiles. OpenVPN profiles, AAA, connection profiles, gateways, VPNs and
-> VPN services follow in the next releases.
+> **Status: early development (0.4.x).** All four sections of the data model are implemented: Security (IPsec and
+> OpenVPN 2.7), AAA, Connection Profiles and VPN. Expect breaking changes until 1.0.
 
 ## Principles
 
@@ -25,7 +24,15 @@ The plugin's Django app label is `netbox_vpnaas`. In NetBox it appears as **VPNa
 - **Order = preference.** The proposals of a policy are ordered. Drag items to reorder them in
   the UI; the API keeps the order you send.
 
-## Data model (Security)
+## Data model
+
+```
+VPN Service ──< VPN ──> Connection Profile ──< VPN Gateway (Device / VM, interface, IP, subnets)
+                   ├──> AAA Profile ──> Authentication(s), Authorization(s), Accounting
+                   └──> Security Profile: IPsec Profile or OpenVPN Profile (exactly one)
+```
+
+### Security
 
 | Model | URL | Description |
 | --- | --- | --- |
@@ -35,6 +42,32 @@ The plugin's Django app label is `netbox_vpnaas`. In NetBox it appears as **VPNa
 | **IPsec Policy** | `ipsec-policies/` | Ordered IPsec proposals + lifetimes (seconds / KB / packets), rekey jitter, replay window, TFC padding. |
 | **Compliance Baseline** | `compliance-baselines/` | Customer / contract policy for IPsec and/or OpenVPN: minimum security status, PQ / user-auth requirements, allowed peer auth types and algorithms, PFS / IKEv1 rules, maximum lifetimes, OpenVPN TLS rules. |
 | **IPsec Profile** | `ipsec-profiles/` | What a VPN references: IKE policy + IPsec policy + optional compliance baseline, target platform (strongSwan / FortiGate / generic) and status (planned / active / deprecated / retired). |
+| **OpenVPN TLS Profile** | `openvpn-tls-profiles/` | Control channel: crypto library, TLS 1.2 / 1.3, cipher suites, TLS groups (incl. hybrid ML-KEM), certificate profile, trust model, control channel wrapping (tls-crypt-v2 / tls-crypt / tls-auth), renegotiation. Renders the OpenVPN options. |
+| **OpenVPN Data Channel Profile** | `openvpn-data-channel-profiles/` | `data-ciphers`, fallback, `--auth` (non-AEAD only), DCO, replay window. Compression is never modeled (`allow-compression no`). |
+| **OpenVPN Profile** | `openvpn-profiles/` | What a VPN references: TLS + data channel profile, client certificate (required / optional), user authentication requirement, compliance baseline, status. |
+
+### AAA
+
+| Model | URL | Description |
+| --- | --- | --- |
+| **Authentication** | `authentication/` | The exact credentials for the peer authentication *type* a security profile chooses: a PSK as a **Vault URL**, or a certificate + CA from [netbox-certificate-plugin](https://github.com/ThaseG/netbox-certificate-plugin) (plain strings when that plugin isn't installed). |
+| **Authorization** | `authorization/` | Certificate DN regex, OCSP, per-tunnel RADIUS rules, MOBIKE. |
+| **Accounting** | `accounting/` | Accounting rules (template syntax) plus an optional NetBox config context and config template. |
+| **AAA Profile** | `profiles/` | Local or RADIUS; authentications (required), authorizations, accounting. |
+
+### Connection Profiles
+
+| Model | URL | Description |
+| --- | --- | --- |
+| **Connection Profile** | `connection-profiles/` | Remote access (IPsec / OpenVPN) or site-to-site (IPsec; remote gateway host IPs and static / dynamic routing). Remote networks are NetBox prefixes. Its page lists its gateways, with an *Add* button. |
+| **VPN Gateway** | `gateways/` | A NetBox Device or Virtual Machine, its interface and IP (an interface's only IP is pre-selected), and the prefixes behind it (from the profile's remote networks). |
+
+### VPN
+
+| Model | URL | Description |
+| --- | --- | --- |
+| **VPN** | `vpns/` | Connection profile + AAA profile + exactly one security profile (one field in the UI and API). |
+| **VPN Service** | `vpn-services/` | VPNs + optional config context / template. Its page lists every gateway of every VPN with checkboxes and the **ReDeploy / ReApply / Stop / OS Patch / SW Upgrade** buttons (see below). |
 
 Every object also has *Optional JSON parameters*, description, comments, tags, custom fields, journal and change log.
 
@@ -75,12 +108,32 @@ Main validation rules:
 - IPsec profiles: the baseline must apply to IPsec, and an IKEv1 policy needs a baseline that allows IKEv1. With
   target platform strongSwan / FortiGate, every selected algorithm must exist on that platform (FortiGate: ESP only,
   ML-KEM only as an additional key exchange). Policies and baselines used by a profile can't be deleted.
+- OpenVPN: PQ TLS groups need TLS 1.3 and a crypto library with ML-KEM; ML-DSA certificates need ML-DSA support;
+  DCO needs AEAD data ciphers; an optional client certificate requires (and is required by) "user auth only".
+- AAA: a PSK must be a URL to Vault (never the key). Certificates / CAs must exist in netbox-certificate-plugin.
+- Connection profiles: site-to-site is IPsec only and needs host remote gateway IPs and routing. A remote network
+  still used by a gateway can't be removed. Gateways: the interface must belong to the Device / VM, the IP to the
+  interface, and the subnets must be remote networks of the profile.
+- VPNs: the security profile type must match the connection profile's protocol; deprecated / retired profiles
+  can't be newly used (existing VPNs keep them, with a warning); with a strongSwan / FortiGate IPsec profile every
+  gateway's NetBox Platform slug must match (one VPN = one platform); the AAA authentications must match the
+  security profile's peer authentication type. These are re-checked when a gateway, connection profile, security
+  profile, IKE policy, authentication or AAA profile changes. Profiles used by a VPN can't be deleted.
+
+### VPN Service actions (webhooks)
+
+Each button fires a custom NetBox event: *VPN Service ReDeploy*, *ReApply*, *Stop*, *OS Patch* or *SW Upgrade*. To
+send it somewhere, create a **Webhook** (Operations → Webhooks) and an **Event Rule** with object type
+*VPNaaS › VPN Service*, the event type(s) you want, and the webhook as action. The payload (`data`) holds **all
+fields of the VPN service** (its VPNs serialized in full), the `action`, and the `selected_gateways` (VPN + full
+gateway). Each run is also recorded in the VPN service's journal. Triggering needs the *change* permission on the
+VPN service.
 
 ## Compatibility
 
 | Plugin Version | NetBox Version | Python Version |
 | --- | --- | --- |
-| 0.1.x – 0.3.x | 4.6.x | \>= 3.12 |
+| 0.1.x – 0.4.x | 4.6.x | \>= 3.12 |
 
 The pinned combination built and deployed by this repo's CI/CD pipeline is tracked in [`versions.sh`](versions.sh).
 
@@ -152,8 +205,9 @@ stages as netbox-cve-plugin and netbox-certificate-plugin:
    IPsec profile (computed compliance state).
 6. **Test Deployment** — seeds demo data through the REST API
    ([`test-deployment.py`](ci/scripts/test-deployment.py) + [`test-deployment.json`](ci/scripts/test-deployment.json)):
-   platforms, then single-combination IKE / IPsec proposals and policies (AEAD, non-AEAD, IKEv1, post-quantum,
-   PPK), compliance
+   platforms, gateway devices / VMs, prefixes, certificate-plugin objects, then single-combination IKE / IPsec
+   proposals and policies (AEAD, non-AEAD, IKEv1, post-quantum, PPK), OpenVPN profiles, AAA, connection profiles,
+   gateways, VPNs, VPN services and compliance
    baselines and IPsec profiles (compliant, non-compliant, not evaluated), and opens every plugin page.
 7. **Deploy** — tags the repo `v<NETBOX_VPNAAS_PLUGIN_VERSION>` if that tag doesn't exist yet.
 

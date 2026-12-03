@@ -89,6 +89,10 @@ expect_status "POST /login/ (session login)" "$login_status" "302"
 for page in /plugins/vpnaas/ike-proposals/ /plugins/vpnaas/ike-policies/ \
   /plugins/vpnaas/ipsec-proposals/ /plugins/vpnaas/ipsec-policies/ \
   /plugins/vpnaas/compliance-baselines/ /plugins/vpnaas/ipsec-profiles/ \
+  /plugins/vpnaas/openvpn-tls-profiles/ /plugins/vpnaas/openvpn-data-channel-profiles/ \
+  /plugins/vpnaas/openvpn-profiles/ /plugins/vpnaas/authentication/ /plugins/vpnaas/authorization/ \
+  /plugins/vpnaas/accounting/ /plugins/vpnaas/profiles/ /plugins/vpnaas/connection-profiles/ \
+  /plugins/vpnaas/gateways/ /plugins/vpnaas/vpns/ /plugins/vpnaas/vpn-services/ \
   /plugins/cve/cves/ /plugins/pki/certificates/; do
   status=$(curl -sS -b "$COOKIE_JAR" -o /dev/null -w '%{http_code}' "$BASE_URL$page")
   expect_status "GET $page (authenticated session)" "$status" "200"

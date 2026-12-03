@@ -5,7 +5,7 @@ class NetBoxVPNaaSConfig(PluginConfig):
     name = 'netbox_vpnaas'
     verbose_name = 'VPNaaS'
     description = 'VPN as a Service: reusable IPsec / OpenVPN security profiles, AAA, connection profiles and VPNs.'
-    version = '0.3.0'
+    version = '0.4.0'
     author = 'ThaseG'
     author_email = ''
     base_url = 'vpnaas'
@@ -16,6 +16,9 @@ class NetBoxVPNaaSConfig(PluginConfig):
     def ready(self):
         super().ready()
         from . import signals  # noqa: F401 — connects the compliance recalculation receivers
+        from .events import register_event_types
+
+        register_event_types()
 
 
 config = NetBoxVPNaaSConfig

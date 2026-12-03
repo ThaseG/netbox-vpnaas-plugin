@@ -186,3 +186,92 @@ class ViewsTestCase(TestCase):
         self.assertEqual(response.status_code, 200)
         profile.refresh_from_db()
         self.assertEqual(profile.compliance_baseline, baseline)
+
+    def test_connection_profile_form_clears_hidden_fields(self):
+        from .helpers import make_ip, make_prefix
+
+        network = make_prefix('10.70.0.0/24')
+        response = self.post(
+            'connectionprofile_add',
+            {
+                'name': 'cp-ra',
+                'connection_type': 'remote-access',
+                'protocol': 'openvpn',
+                'remote_gateways': [make_ip('203.0.113.70/32').pk],  # site-to-site only -> dropped
+                'routing': 'static',  # site-to-site only -> dropped
+                'remote_networks': [network.pk],
+            },
+        )
+        self.assertEqual(response.status_code, 302, response.content.decode()[:3000])
+        from netbox_vpnaas.models import ConnectionProfile
+
+        profile = ConnectionProfile.objects.get(name='cp-ra')
+        self.assertIsNone(profile.routing)
+        self.assertFalse(profile.remote_gateways.exists())
+        self.assertEqual(list(profile.remote_networks.all()), [network])
+
+    def test_gateway_form_and_add_button(self):
+        from .helpers import make_connection_profile, make_device
+
+        profile = make_connection_profile()
+        response = self.client.get(reverse('plugins:netbox_vpnaas:connectionprofile', args=[profile.pk]))
+        self.assertContains(response, f'?profile={profile.pk}')  # "Add" gateway, profile pre-filled
+        device = make_device('gw-dev', platform='strongswan')
+        response = self.post(
+            'vpngateway_add',
+            {
+                'name': 'gw',
+                'profile': profile.pk,
+                'endpoint_type': 'device',
+                'device': device.pk,
+                'vpn_subnets': [p.pk for p in profile.remote_networks.all()],
+            },
+        )
+        self.assertEqual(response.status_code, 302, response.content.decode()[:3000])
+        self.assertEqual(profile.gateways.get().device, device)
+
+    def test_vpn_form_single_security_profile_field(self):
+        from netbox_vpnaas.models import VPN
+
+        from .helpers import make_aaa_profile, make_authentication, make_connection_profile, make_ipsec_profile
+
+        cp = make_connection_profile()
+        aaa = make_aaa_profile(authentications=[make_authentication('psk')])
+        policy = make_ike_policy('psk-ike', proposals=[make_ike_proposal('psk-p')], peer_auth_type='psk')
+        profile = make_ipsec_profile('IPSEC-PSK', ike_policy=policy)
+        retired = make_ipsec_profile('IPSEC-OLD', ike_policy=policy, status='retired')
+        html = self.client.get(reverse('plugins:netbox_vpnaas:vpn_add')).content.decode()
+        self.assertIn(f'value="ipsec:{profile.pk}"', html)
+        self.assertNotIn(f'value="ipsec:{retired.pk}"', html)  # can't be newly referenced
+
+        response = self.post(
+            'vpn_add', {'name': 'VPN1', 'cp': cp.pk, 'aaa': aaa.pk, 'security_profile': f'ipsec:{profile.pk}'}
+        )
+        self.assertEqual(response.status_code, 302, response.content.decode()[:3000])
+        self.assertEqual(VPN.objects.get().ipsec_profile, profile)
+
+    def test_vpn_service_action(self):
+        from unittest import mock
+
+        from .helpers import make_device, make_gateway, make_vpn, make_vpn_service
+
+        vpn = make_vpn()
+        gateway = make_gateway('gw', profile=vpn.cp, device=make_device('d', platform='strongswan'))
+        service = make_vpn_service(vpns=[vpn])
+        html = self.client.get(service.get_absolute_url()).content.decode()
+        self.assertIn('value="redeploy"', html)
+        self.assertIn(f'value="{vpn.pk}:{gateway.pk}"', html)
+
+        with mock.patch('netbox_vpnaas.views.trigger_action') as trigger:
+            response = self.post(
+                'vpnservice_action', {'action': 'stop', 'gateway': [f'{vpn.pk}:{gateway.pk}']}, service.pk
+            )
+        self.assertEqual(response.status_code, 302)
+        trigger.assert_called_once()
+        self.assertEqual(trigger.call_args.args[1], 'stop')
+        self.assertEqual(trigger.call_args.args[2], [(vpn, gateway)])
+
+        with mock.patch('netbox_vpnaas.views.trigger_action') as trigger:
+            self.post('vpnservice_action', {'action': 'stop'}, service.pk)  # nothing selected
+            self.post('vpnservice_action', {'action': 'bogus', 'gateway': [f'{vpn.pk}:{gateway.pk}']}, service.pk)
+        trigger.assert_not_called()

@@ -25,10 +25,32 @@ security_items = (
     item('ipsecpolicy', 'IPsec Policies'),
     item('compliancebaseline', 'Compliance Baselines'),
     item('ipsecprofile', 'IPsec Profiles'),
+    item('openvpntlsprofile', 'OpenVPN TLS Profiles'),
+    item('openvpndatachannelprofile', 'OpenVPN Data Channel Profiles'),
+    item('openvpnprofile', 'OpenVPN Profiles'),
+)
+aaa_items = (
+    item('authentication', 'Authentication'),
+    item('authorization', 'Authorization'),
+    item('accounting', 'Accounting'),
+    item('aaaprofile', 'AAA Profiles'),
+)
+connection_items = (
+    item('connectionprofile', 'Connection Profiles'),
+    item('vpngateway', 'VPN Gateways'),
+)
+vpn_items = (
+    item('vpn', 'VPNs'),
+    item('vpnservice', 'VPN Services'),
 )
 
 menu = PluginMenu(
     label='VPNaaS',
-    groups=(('Security', security_items),),
+    groups=(
+        ('Security', security_items),
+        ('AAA', aaa_items),
+        ('Connection Profiles', connection_items),
+        ('VPN', vpn_items),
+    ),
     icon_class='mdi mdi-vpn',
 )

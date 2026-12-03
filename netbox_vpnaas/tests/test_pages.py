@@ -17,22 +17,55 @@ add an object that uses it in setUpTestData — and new models go into MODELS / 
 
 import copy
 
+from django.db.models.deletion import Collector, ProtectedError
 from django.test import TestCase
 from django.urls import URLPattern, URLResolver, reverse
-from extras.models import Tag
+from extras.models import ConfigContext, ConfigTemplate, Tag
 from users.models import User
 
 from netbox_vpnaas import navigation, tables, urls
 from netbox_vpnaas.choices import IKEVersionChoices
-from netbox_vpnaas.models import ComplianceBaseline, IKEPolicy, IKEProposal, IPsecPolicy, IPsecProfile, IPsecProposal
+from netbox_vpnaas.models import (
+    VPN,
+    AAAProfile,
+    Accounting,
+    Authentication,
+    Authorization,
+    ComplianceBaseline,
+    ConnectionProfile,
+    IKEPolicy,
+    IKEProposal,
+    IPsecPolicy,
+    IPsecProfile,
+    IPsecProposal,
+    OpenVPNDataChannelProfile,
+    OpenVPNProfile,
+    OpenVPNTLSProfile,
+    VPNGateway,
+    VPNService,
+)
 
 from .helpers import (
+    make_aaa_profile,
+    make_authentication,
     make_baseline,
+    make_connection_profile,
+    make_data_channel_profile,
+    make_device,
+    make_gateway,
     make_ike_policy,
     make_ike_proposal,
+    make_ip,
     make_ipsec_policy,
     make_ipsec_profile,
     make_ipsec_proposal,
+    make_openvpn_profile,
+    make_prefix,
+    make_tls_profile,
+    make_vm,
+    make_vpn,
+    make_vpn_service,
+    validated,
 )
 
 # URL name prefix -> model.
@@ -43,7 +76,21 @@ MODELS = {
     'ipsecpolicy': IPsecPolicy,
     'compliancebaseline': ComplianceBaseline,
     'ipsecprofile': IPsecProfile,
+    'openvpntlsprofile': OpenVPNTLSProfile,
+    'openvpndatachannelprofile': OpenVPNDataChannelProfile,
+    'openvpnprofile': OpenVPNProfile,
+    'authentication': Authentication,
+    'authorization': Authorization,
+    'accounting': Accounting,
+    'aaaprofile': AAAProfile,
+    'connectionprofile': ConnectionProfile,
+    'vpngateway': VPNGateway,
+    'vpn': VPN,
+    'vpnservice': VPNService,
 }
+
+# Views that only accept POST; a GET redirects back to the object.
+POST_ONLY = {'vpnservice_action'}
 
 # List view URL name -> its table.
 LISTS = {
@@ -53,6 +100,17 @@ LISTS = {
     'ipsecpolicy_list': tables.IPsecPolicyTable,
     'compliancebaseline_list': tables.ComplianceBaselineTable,
     'ipsecprofile_list': tables.IPsecProfileTable,
+    'openvpntlsprofile_list': tables.OpenVPNTLSProfileTable,
+    'openvpndatachannelprofile_list': tables.OpenVPNDataChannelProfileTable,
+    'openvpnprofile_list': tables.OpenVPNProfileTable,
+    'authentication_list': tables.AuthenticationTable,
+    'authorization_list': tables.AuthorizationTable,
+    'accounting_list': tables.AccountingTable,
+    'aaaprofile_list': tables.AAAProfileTable,
+    'connectionprofile_list': tables.ConnectionProfileTable,
+    'vpngateway_list': tables.VPNGatewayTable,
+    'vpn_list': tables.VPNTable,
+    'vpnservice_list': tables.VPNServiceTable,
 }
 
 # A few filtered lists per view, so the filter forms render with values selected.
@@ -88,6 +146,33 @@ FILTERS = {
         {'allow_ikev1': 'true'},
         {'q': 'base'},
     ],
+    'openvpntlsprofile_list': [
+        {'crypto_library': ['openssl-3.5', 'openssl-3.0']},
+        {'tls_version_min': ['1.2']},
+        {'tls_group': ['X25519MLKEM768']},
+        {'control_channel_wrapping': ['tls-auth', 'none']},
+        {'q': 'tls'},
+    ],
+    'openvpndatachannelprofile_list': [{'data_cipher': ['AES-256-CBC']}, {'dco': 'false'}, {'q': 'dc'}],
+    'openvpnprofile_list': [
+        {'status': ['active']},
+        {'client_certificate': ['optional']},
+        {'compliance_state': ['compliant', 'non-compliant', 'not-evaluated']},
+        {'q': 'ovpn'},
+    ],
+    'authentication_list': [{'authentication_type': ['psk', 'certificate']}, {'q': 'auth'}],
+    'authorization_list': [{'ocsp': 'true'}, {'mobike': 'false'}, {'q': 'authz'}],
+    'accounting_list': [{'q': 'acct'}],
+    'aaaprofile_list': [{'aaa_type': ['local', 'radius']}, {'q': 'aaa'}],
+    'connectionprofile_list': [
+        {'connection_type': ['site-to-site']},
+        {'protocol': ['openvpn']},
+        {'routing': ['static', 'dynamic']},
+        {'q': 'cp'},
+    ],
+    'vpngateway_list': [{'endpoint_type': ['virtual-machine']}, {'q': 'gw'}],
+    'vpn_list': [{'q': 'VPN'}],
+    'vpnservice_list': [{'q': 'Service'}],
     'ipsecprofile_list': [
         {'status': ['active', 'retired']},
         {'target_platform': ['fortigate']},
@@ -105,11 +190,11 @@ def body(response):
 
 
 def is_protected(obj):
-    """True when a PROTECT foreign key still points at obj (proposal in a policy, policy / baseline in a profile)."""
-    for relation in ('policy_assignments', 'ipsec_profiles'):
-        manager = getattr(obj, relation, None)
-        if manager is not None and manager.exists():
-            return True
+    """True when a PROTECT foreign key still points at obj (e.g. a proposal in a policy, a profile in a VPN)."""
+    try:
+        Collector(using='default').collect([obj])
+    except ProtectedError:
+        return True
     return False
 
 
@@ -268,6 +353,95 @@ class PagesTestCase(TestCase):
             'prof-fg', ike_policy=fg_ike, ipsec_policy=fg_child, target_platform='fortigate', status='retired'
         )
 
+        # OpenVPN: PQ TLS 1.3 / TLS 1.2 + tls-auth / no wrapping; AEAD + DCO / CBC without DCO; profiles with and
+        # without a baseline, optional client certificate.
+        pq_tls = make_tls_profile('tls-pq', cert_signature_schemes=['ecdsa', 'ml-dsa-65'], reneg_bytes=0)
+        pq_tls.tags.set([tag])
+        legacy_tls = make_tls_profile(
+            'tls-legacy',
+            crypto_library='openssl-3.0',
+            tls_version_min='1.2',
+            tls12_ciphers=['TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384'],
+            tls_groups=['X25519', 'secp384r1'],
+            tls_cert_profile='legacy',
+            certificate_trust_model='peer-fingerprint',
+            control_channel_wrapping='tls-auth',
+            tls_auth_digest='SHA1',
+        )
+        make_tls_profile('tls-nowrap', control_channel_wrapping='none', reneg_seconds=None)
+        aead_dc = make_data_channel_profile('dc-aead', optional={'k': 'v'})
+        cbc_dc = make_data_channel_profile(
+            'dc-cbc',
+            data_ciphers=['AES-256-GCM', 'AES-256-CBC'],
+            data_ciphers_fallback='AES-128-CBC',
+            auth_digest='SHA256',
+            dco=False,
+        )
+        ovpn = make_openvpn_profile(
+            'ovpn-pq',
+            tls_profile=pq_tls,
+            data_channel_profile=aead_dc,
+            user_authentication='in-addition-to-peer-auth',
+            compliance_baseline=strict,
+            status='active',
+        )
+        ovpn.tags.set([tag])
+        make_openvpn_profile(
+            'ovpn-legacy',
+            tls_profile=legacy_tls,
+            data_channel_profile=cbc_dc,
+            client_certificate='optional',
+            user_authentication='replaces-remote-peer-auth',
+        )
+
+        # AAA: PSK, certificate (netbox-certificate-plugin), authorization / accounting with and without values.
+        psk = make_authentication('auth-psk', optional={'k': 'v'})
+        psk.tags.set([tag])
+        cert = make_authentication('auth-cert', 'certificate')
+        authz = validated(
+            Authorization(name='authz-full', cert_dn='CN=.*', ocsp=True, per_tunnel_rules=True, mobike=True)
+        )
+        validated(Authorization(name='authz-empty'))
+        context = ConfigContext.objects.create(name='vpn-ctx', data={'radius': True})
+        template = ConfigTemplate.objects.create(name='vpn-tpl', template_code='{{ object }}')
+        acct = validated(
+            Accounting(name='acct-full', rules='interim-update 300', config_context=context, config_template=template)
+        )
+        validated(Accounting(name='acct-empty'))
+        psk_aaa = make_aaa_profile('aaa-psk', authentications=[psk], authorizations=[authz], accounting=acct)
+        cert_aaa = make_aaa_profile('aaa-cert', authentications=[cert], aaa_type='radius')
+
+        # Connection profiles + gateways: remote access IPsec (device), remote access OpenVPN, site-to-site (VM).
+        ra = make_connection_profile('cp-ra', networks=[make_prefix('10.50.0.0/24')], optional={'k': 'v'})
+        ra.tags.set([tag])
+        ra_ovpn = make_connection_profile('cp-ovpn', protocol='openvpn', networks=[make_prefix('10.51.0.0/24')])
+        s2s = make_connection_profile(
+            'cp-s2s',
+            'site-to-site',
+            networks=[make_prefix('10.52.0.0/24')],
+            routing='dynamic',
+            remote_gateways=[make_ip('203.0.113.50/32'), make_ip('2001:db8::50/128')],
+        )
+        device = make_device('gw-dev', platform='strongswan')
+        eth0 = device.interfaces.get()
+        make_ip('198.51.100.50/32', assigned_to=eth0)
+        gw = make_gateway('gw-ra', profile=ra, device=device, interface=eth0)
+        gw.tags.set([tag])
+        make_gateway('gw-ovpn', profile=ra_ovpn, device=make_device('gw-ovpn-dev'))
+        vm = make_vm('gw-vm', platform='fortigate')
+        make_gateway('gw-s2s', profile=s2s, virtual_machine=vm, vm_interface=vm.interfaces.get())
+
+        # VPNs (one per protocol / type) and a VPN service.
+        vpn1 = make_vpn('VPN-RA', cp=ra, aaa=psk_aaa, security_profile=IPsecProfile.objects.get(name='prof-v1'))
+        vpn1.tags.set([tag])
+        vpn2 = make_vpn('VPN-OVPN', cp=ra_ovpn, aaa=cert_aaa, security_profile=ovpn)
+        vpn3 = make_vpn('VPN-S2S', cp=s2s, aaa=cert_aaa, security_profile=profile)
+        service = make_vpn_service(
+            'VPN Service A', vpns=[vpn1, vpn2, vpn3], config_context=context, config_template=template
+        )
+        service.tags.set([tag])
+        make_vpn_service('VPN Service B', vpns=[vpn2])
+
     def setUp(self):
         self.user = User.objects.create_superuser(username='pages-admin', password='x')
         # A new user's config *is* the shared DEFAULT_USER_PREFERENCES dict (users/signals.py), so
@@ -292,7 +466,8 @@ class PagesTestCase(TestCase):
                     for obj in objects:
                         # Deleting an object still referenced elsewhere is blocked (PROTECT): NetBox redirects
                         # back with an error message instead of showing the confirmation page.
-                        expected = 302 if name.endswith('_delete') and is_protected(obj) else 200
+                        protected = name.endswith('_delete') and is_protected(obj)
+                        expected = 302 if protected or name in POST_ONLY else 200
                         self.get(reverse(f'plugins:netbox_vpnaas:{name}', args=[obj.pk]), expected=expected)
                 elif name.endswith(('_bulk_edit', '_bulk_delete')):
                     # Without _apply / _confirm this renders the confirmation page with its table.

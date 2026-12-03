@@ -21,6 +21,151 @@
       "manufacturer": "fortinet"
     }
   ],
+  "dcim/sites/": [
+    {
+      "name": "VPN POP Frankfurt",
+      "slug": "vpn-pop-fra"
+    }
+  ],
+  "dcim/device-roles/": [
+    {
+      "name": "VPN Gateway",
+      "slug": "vpn-gateway"
+    }
+  ],
+  "dcim/device-types/": [
+    {
+      "manufacturer": "strongswan-project",
+      "model": "strongSwan Appliance",
+      "slug": "strongswan-appliance"
+    }
+  ],
+  "dcim/devices/": [
+    {
+      "name": "vpn-gw-strongswan-1",
+      "site": "vpn-pop-fra",
+      "device_type": "strongswan-appliance",
+      "role": "vpn-gateway",
+      "platform": "strongswan"
+    },
+    {
+      "name": "vpn-gw-openvpn-1",
+      "site": "vpn-pop-fra",
+      "device_type": "strongswan-appliance",
+      "role": "vpn-gateway",
+      "comments": "No NetBox Platform set: its gateway shows a warning."
+    }
+  ],
+  "dcim/interfaces/": [
+    {
+      "device": "vpn-gw-strongswan-1",
+      "name": "wan0",
+      "type": "1000base-t"
+    }
+  ],
+  "virtualization/cluster-types/": [
+    {
+      "name": "Public Cloud",
+      "slug": "public-cloud"
+    }
+  ],
+  "virtualization/clusters/": [
+    {
+      "name": "cloud-fra-1",
+      "type": "public-cloud"
+    }
+  ],
+  "virtualization/virtual-machines/": [
+    {
+      "name": "vpn-gw-fortigate-1",
+      "cluster": "cloud-fra-1",
+      "platform": "fortigate"
+    }
+  ],
+  "virtualization/interfaces/": [
+    {
+      "virtual_machine": "vpn-gw-fortigate-1",
+      "name": "port1"
+    }
+  ],
+  "ipam/ip-addresses/": [
+    {
+      "address": "198.51.100.11/32",
+      "assigned_object_type": "dcim.interface",
+      "assigned_object_id": "dcim/interfaces/::wan0",
+      "description": "Public IP of vpn-gw-strongswan-1"
+    },
+    {
+      "address": "198.51.100.21/32",
+      "assigned_object_type": "virtualization.vminterface",
+      "assigned_object_id": "virtualization/interfaces/::port1",
+      "description": "Public IP of vpn-gw-fortigate-1"
+    },
+    {
+      "address": "203.0.113.20/32",
+      "description": "Customer A remote gateway (site-to-site)"
+    }
+  ],
+  "ipam/prefixes/": [
+    {
+      "prefix": "10.100.0.0/22",
+      "description": "Remote access client pool (IPsec)"
+    },
+    {
+      "prefix": "10.101.0.0/22",
+      "description": "Remote access client pool (OpenVPN)"
+    },
+    {
+      "prefix": "10.200.0.0/24",
+      "description": "Customer A network behind the site-to-site VPN"
+    }
+  ],
+  "extras/config-contexts/": [
+    {
+      "name": "vpnaas-radius",
+      "data": {
+        "radius": {
+          "servers": [
+            "radius1.example.com"
+          ],
+          "timeout": 5
+        }
+      }
+    }
+  ],
+  "extras/config-templates/": [
+    {
+      "name": "vpnaas-accounting",
+      "template_code": "accounting interim-update {{ interval | default(300) }}"
+    }
+  ],
+  "plugins/pki/protocols/": [
+    {
+      "name": "VPNaaS SCEP",
+      "type": "scep",
+      "scep_url": "https://scep.example.com/scep",
+      "scep_ca_fingerprint": "ab:cd:ef:01",
+      "scep_challenge_secret_ref": "vault://pki/scep/vpnaas-challenge",
+      "scep_encryption_algorithm": "aes256",
+      "scep_digest_algorithm": "sha256",
+      "scep_renewal_mode": "renewal"
+    }
+  ],
+  "plugins/pki/cas/": [
+    {
+      "name": "VPNaaS Issuing CA",
+      "protocol": "VPNaaS SCEP",
+      "expiration": "1_year"
+    }
+  ],
+  "plugins/pki/certificates/": [
+    {
+      "cn": "vpn-gw.example.com",
+      "ca": "VPNaaS Issuing CA",
+      "certificate": "-----BEGIN CERTIFICATE-----\nDEMOVPNAASGATEWAY==\n-----END CERTIFICATE-----",
+      "private_key": "vault://pki/certs/vpn-gw.example.com"
+    }
+  ],
   "plugins/vpnaas/ike-proposals/": [
     {
       "name": "ike-aes256gcm-prfsha384-x25519-mlkem768",
@@ -312,6 +457,239 @@
       "ike_policy": "ikev2-psk-s2s",
       "ipsec_policy": "child-ah-no-replay",
       "description": "No baseline: compliance not evaluated."
+    }
+  ],
+  "plugins/vpnaas/openvpn-tls-profiles/": [
+    {
+      "name": "ovpn-tls13-pq-tlscryptv2",
+      "tls_version_min": "1.3",
+      "tls13_cipher_suites": [
+        "TLS_AES_256_GCM_SHA384",
+        "TLS_CHACHA20_POLY1305_SHA256"
+      ],
+      "tls_groups": [
+        "X25519MLKEM768",
+        "SecP384r1MLKEM1024"
+      ],
+      "cert_signature_schemes": [
+        "ecdsa",
+        "ml-dsa-65"
+      ],
+      "description": "Spec example: TLS 1.3 only, hybrid ML-KEM groups, tls-crypt-v2."
+    },
+    {
+      "name": "ovpn-tls12-compat",
+      "crypto_library": "openssl-3.0",
+      "tls_version_min": "1.2",
+      "tls13_cipher_suites": [
+        "TLS_AES_256_GCM_SHA384"
+      ],
+      "tls12_ciphers": [
+        "TLS-ECDHE-ECDSA-WITH-AES-256-GCM-SHA384",
+        "TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384"
+      ],
+      "tls_groups": [
+        "X25519",
+        "secp384r1"
+      ],
+      "control_channel_wrapping": "tls-crypt",
+      "description": "Classical, TLS 1.2 fallback for older clients."
+    }
+  ],
+  "plugins/vpnaas/openvpn-data-channel-profiles/": [
+    {
+      "name": "ovpn-dc-aead-only",
+      "data_ciphers": [
+        "AES-256-GCM",
+        "CHACHA20-POLY1305",
+        "AES-128-GCM"
+      ],
+      "description": "Spec example: AEAD only, DCO."
+    },
+    {
+      "name": "ovpn-dc-legacy-cbc",
+      "data_ciphers": [
+        "AES-256-GCM",
+        "AES-256-CBC"
+      ],
+      "auth_digest": "SHA256",
+      "dco": false,
+      "description": "Legacy CBC fallback (no DCO; deprecated cipher shown as a warning)."
+    }
+  ],
+  "plugins/vpnaas/openvpn-profiles/": [
+    {
+      "name": "OVPN-PQ-CERT-USERPASS",
+      "tls_profile": "ovpn-tls13-pq-tlscryptv2",
+      "data_channel_profile": "ovpn-dc-aead-only",
+      "user_authentication": "in-addition-to-peer-auth",
+      "compliance_baseline": "Compliance-PQ-2026",
+      "status": "active",
+      "description": "Spec example (AES-128-GCM is outside the baseline's data ciphers: one compliance finding)."
+    },
+    {
+      "name": "OVPN-LEGACY-USERONLY",
+      "tls_profile": "ovpn-tls12-compat",
+      "data_channel_profile": "ovpn-dc-legacy-cbc",
+      "client_certificate": "optional",
+      "user_authentication": "replaces-remote-peer-auth",
+      "status": "deprecated"
+    }
+  ],
+  "plugins/vpnaas/authentication/": [
+    {
+      "name": "AUTH-PSK-CUSTOMER-B",
+      "authentication_type": "psk",
+      "psk_ref": "https://vault.example.com/v1/vpn/customer-b/psk"
+    },
+    {
+      "name": "AUTH-CERT-GATEWAY",
+      "authentication_type": "certificate",
+      "pki_certificate_id": "vpn-gw.example.com",
+      "pki_ca_id": "VPNaaS Issuing CA"
+    }
+  ],
+  "plugins/vpnaas/authorization/": [
+    {
+      "name": "AUTHZ-EMPLOYEES",
+      "cert_dn": "C=DE, O=Example, OU=VPN, CN=.*",
+      "ocsp": true,
+      "mobike": true
+    },
+    {
+      "name": "AUTHZ-PER-TUNNEL",
+      "per_tunnel_rules": true
+    }
+  ],
+  "plugins/vpnaas/accounting/": [
+    {
+      "name": "ACCT-RADIUS",
+      "rules": "interim-update {{ 300 }}\nsession-timeout 86400",
+      "config_context": "vpnaas-radius",
+      "config_template": "vpnaas-accounting"
+    }
+  ],
+  "plugins/vpnaas/profiles/": [
+    {
+      "name": "AAA-RADIUS-CERT",
+      "aaa_type": "radius",
+      "authentications": [
+        "AUTH-CERT-GATEWAY"
+      ],
+      "authorizations": [
+        "AUTHZ-EMPLOYEES",
+        "AUTHZ-PER-TUNNEL"
+      ],
+      "accounting": "ACCT-RADIUS"
+    },
+    {
+      "name": "AAA-LOCAL-PSK",
+      "aaa_type": "local",
+      "authentications": [
+        "AUTH-PSK-CUSTOMER-B"
+      ]
+    }
+  ],
+  "plugins/vpnaas/connection-profiles/": [
+    {
+      "name": "CP-RA-IPSEC",
+      "connection_type": "remote-access",
+      "protocol": "ipsec",
+      "remote_networks": [
+        "10.100.0.0/22"
+      ]
+    },
+    {
+      "name": "CP-RA-OPENVPN",
+      "connection_type": "remote-access",
+      "protocol": "openvpn",
+      "remote_networks": [
+        "10.101.0.0/22"
+      ]
+    },
+    {
+      "name": "CP-S2S-CUSTOMER-A",
+      "connection_type": "site-to-site",
+      "protocol": "ipsec",
+      "remote_gateways": [
+        "203.0.113.20/32"
+      ],
+      "routing": "static",
+      "remote_networks": [
+        "10.200.0.0/24"
+      ]
+    }
+  ],
+  "plugins/vpnaas/gateways/": [
+    {
+      "name": "GW-RA-STRONGSWAN-1",
+      "profile": "CP-RA-IPSEC",
+      "device": "vpn-gw-strongswan-1",
+      "interface": "wan0",
+      "vpn_subnets": [
+        "10.100.0.0/22"
+      ],
+      "description": "IP address pre-selected from the interface."
+    },
+    {
+      "name": "GW-RA-OPENVPN-1",
+      "profile": "CP-RA-OPENVPN",
+      "device": "vpn-gw-openvpn-1",
+      "vpn_subnets": [
+        "10.101.0.0/22"
+      ]
+    },
+    {
+      "name": "GW-S2S-FORTIGATE-1",
+      "profile": "CP-S2S-CUSTOMER-A",
+      "endpoint_type": "virtual-machine",
+      "virtual_machine": "vpn-gw-fortigate-1",
+      "vm_interface": "port1",
+      "ip_address": "198.51.100.21/32",
+      "vpn_subnets": [
+        "10.200.0.0/24"
+      ]
+    }
+  ],
+  "plugins/vpnaas/vpns/": [
+    {
+      "name": "VPN-RA-IPSEC",
+      "cp": "CP-RA-IPSEC",
+      "aaa": "AAA-RADIUS-CERT",
+      "security_profile": "plugins/vpnaas/ipsec-profiles/::IPSEC-PQ-CERT-EAP",
+      "description": "Remote access on strongSwan (one VPN = one platform)."
+    },
+    {
+      "name": "VPN-S2S-FORTIGATE",
+      "cp": "CP-S2S-CUSTOMER-A",
+      "aaa": "AAA-RADIUS-CERT",
+      "security_profile": "plugins/vpnaas/ipsec-profiles/::IPSEC-CERT-PPK-FORTIGATE",
+      "description": "Same customer, FortiGate gateway: a separate VPN."
+    },
+    {
+      "name": "VPN-RA-OPENVPN",
+      "cp": "CP-RA-OPENVPN",
+      "aaa": "AAA-RADIUS-CERT",
+      "security_profile": "plugins/vpnaas/openvpn-profiles/::OVPN-PQ-CERT-USERPASS"
+    }
+  ],
+  "plugins/vpnaas/vpn-services/": [
+    {
+      "name": "VPN to Customer A",
+      "vpns": [
+        "VPN-RA-IPSEC",
+        "VPN-S2S-FORTIGATE",
+        "VPN-RA-OPENVPN"
+      ],
+      "config_context": "vpnaas-radius",
+      "config_template": "vpnaas-accounting",
+      "description": "Mixed platforms as separate VPNs under one service."
+    },
+    {
+      "name": "VPN Customer B (OpenVPN)",
+      "vpns": [
+        "VPN-RA-OPENVPN"
+      ]
     }
   ]
 }

@@ -1,24 +1,38 @@
+from django.contrib import messages
 from django.db.models import Count
+from django.shortcuts import get_object_or_404, redirect
+from django.urls import reverse
 from django.utils.html import format_html, format_html_join
+from django.views.generic import View
 from netbox.views import generic
 from utilities.views import register_model_view
 
 from . import filtersets, forms, models, tables
 from .choices import (
     AuthenticationMethodChoices,
+    CertificateTrustModelChoices,
     ComplianceStateChoices,
+    ConnectionTypeChoices,
     ControlChannelWrappingChoices,
     EncryptionAlgorithmChoices,
     IntegrityAlgorithmChoices,
     KeyExchangeMethodChoices,
+    OpenVpnAuthDigestChoices,
+    OpenVpnCryptoLibraryChoices,
     OpenVpnDataCipherChoices,
     PeerAuthTypeChoices,
     PrfAlgorithmChoices,
     ProfileStatusChoices,
     SecurityStatusChoices,
+    SignatureSchemeChoices,
+    Tls12CipherChoices,
+    Tls13CipherSuiteChoices,
+    TlsCertProfileChoices,
     TlsGroupChoices,
     VPNProtocolChoices,
+    VPNServiceActionChoices,
 )
+from .events import trigger_action
 from .tables import choice_badges
 
 DETAIL_TEMPLATE = 'netbox_vpnaas/object_detail.html'
@@ -643,3 +657,626 @@ class IPsecProfileBulkDeleteView(generic.BulkDeleteView):
     queryset = PROFILE_QUERYSET
     filterset = filtersets.IPsecProfileFilterSet
     table = tables.IPsecProfileTable
+
+
+#
+# Shared: list / edit / delete / bulk views for the remaining models
+#
+
+
+def standard_views(model, table, filterset, filterset_form, form, bulk_edit_form, queryset=None, edit_template=None):
+    """Register the list, add / edit, delete, bulk edit and bulk delete views of `model`."""
+    queryset = queryset if queryset is not None else model.objects.all()
+    name = model.__name__
+    attrs = {'queryset': queryset, 'table': table, 'filterset': filterset}
+    register_model_view(model, 'list', path='', detail=False)(
+        type(f'{name}ListView', (generic.ObjectListView,), {**attrs, 'filterset_form': filterset_form})
+    )
+    edit_attrs = {'queryset': model.objects.all(), 'form': form}
+    if edit_template:
+        edit_attrs['template_name'] = edit_template
+    edit_view = type(f'{name}EditView', (generic.ObjectEditView,), edit_attrs)
+    register_model_view(model, 'add', detail=False)(edit_view)
+    register_model_view(model, 'edit')(edit_view)
+    register_model_view(model, 'delete')(
+        type(f'{name}DeleteView', (generic.ObjectDeleteView,), {'queryset': model.objects.all()})
+    )
+    register_model_view(model, 'bulk_edit', path='edit', detail=False)(
+        type(f'{name}BulkEditView', (generic.BulkEditView,), {**attrs, 'form': bulk_edit_form})
+    )
+    register_model_view(model, 'bulk_delete', path='delete', detail=False)(
+        type(f'{name}BulkDeleteView', (generic.BulkDeleteView,), attrs)
+    )
+
+
+def links(objects):
+    objects = list(objects)
+    if not objects:
+        return None
+    return format_html_join(', ', '<a href="{}">{}</a>', ((o.get_absolute_url(), o) for o in objects))
+
+
+def reference(value):
+    """A netbox-certificate-plugin object (linked) or a plain string reference."""
+    if value in (None, ''):
+        return None
+    if isinstance(value, str):
+        return code(value)
+    return link(value)
+
+
+def compliance_section(obj):
+    return (
+        'Compliance',
+        [
+            ('Compliance State', badge(ComplianceStateChoices, obj.compliance_state)),
+            ('Compliance Findings', bullet_list(obj.compliance_findings)),
+            ('Last Evaluated', obj.last_evaluated),
+        ],
+    )
+
+
+def contract_rows(profile):
+    """The AAA contract every security profile exposes (read-only)."""
+    return [
+        ('Post-Quantum', yes_no(profile.is_post_quantum)),
+        ('Peer Authentication Type', PeerAuthTypeChoices.label(profile.peer_auth_type)),
+        ('Requires User Authentication (AAA)', yes_no(profile.requires_user_authentication)),
+        ('User Auth Transport', profile.user_auth_transport),
+    ]
+
+
+def vpn_table(request, queryset):
+    return 'VPNs', tables.VPNTable(queryset.restrict(request.user, 'view'), exclude=('pk',), orderable=False)
+
+
+#
+# IPsec Profile: VPNs using it
+#
+
+
+def _ipsec_profile_related(self, request, obj):
+    return vpn_table(request, obj.vpns.all())
+
+
+IPsecProfileView.get_related = _ipsec_profile_related
+
+
+#
+# OpenVPN TLS Profile
+#
+
+
+@register_model_view(models.OpenVPNTLSProfile)
+class OpenVPNTLSProfileView(DetailView):
+    queryset = models.OpenVPNTLSProfile.objects.all()
+
+    def get_sections(self, obj):
+        return [
+            (
+                'TLS Profile',
+                [
+                    *common_rows(obj),
+                    ('Crypto Library (minimum)', choice_badges(OpenVpnCryptoLibraryChoices, obj.crypto_library)),
+                ],
+            ),
+            (
+                'TLS',
+                [
+                    ('TLS Version Min', obj.get_tls_version_min_display()),
+                    ('TLS Version Max', obj.get_tls_version_max_display() if obj.tls_version_max else None),
+                    ('TLS 1.3 Cipher Suites', choice_badges(Tls13CipherSuiteChoices, obj.tls13_cipher_suites)),
+                    ('TLS 1.2 Ciphers', choice_badges(Tls12CipherChoices, obj.tls12_ciphers)),
+                    ('TLS Groups', choice_badges(TlsGroupChoices, obj.tls_groups)),
+                    ('TLS Certificate Profile', choice_badges(TlsCertProfileChoices, obj.tls_cert_profile)),
+                    (
+                        'Allowed Certificate Signature Schemes',
+                        choice_badges(SignatureSchemeChoices, obj.cert_signature_schemes),
+                    ),
+                ],
+            ),
+            (
+                'Peer Authentication',
+                [
+                    ('Peer Authentication Type', PeerAuthTypeChoices.label(obj.peer_auth_type)),
+                    (
+                        'Certificate Trust Model',
+                        choice_badges(CertificateTrustModelChoices, obj.certificate_trust_model),
+                    ),
+                ],
+            ),
+            (
+                'Control Channel',
+                [
+                    (
+                        'Control Channel Wrapping',
+                        choice_badges(ControlChannelWrappingChoices, obj.control_channel_wrapping),
+                    ),
+                    ('tls-auth HMAC Digest', choice_badges(OpenVpnAuthDigestChoices, obj.tls_auth_digest)),
+                    ('tls-crypt-v2 Force Cookie', yes_no(obj.tls_crypt_v2_force_cookie)),
+                ],
+            ),
+            (
+                'Renegotiation',
+                [
+                    ('Renegotiation Interval (s)', obj.reneg_seconds),
+                    ('Renegotiation after bytes', obj.reneg_bytes),
+                    ('Handshake Window (s)', obj.hand_window_seconds),
+                    ('Transition Window (s)', obj.tran_window_seconds),
+                ],
+            ),
+            (
+                'Computed',
+                [
+                    ('Post-Quantum', yes_no(obj.is_post_quantum)),
+                    ('PQ Preferred (with classical fallback)', yes_no(obj.pq_preferred)),
+                    ('Rendered OpenVPN Options', code_block(obj.openvpn_config)),
+                ],
+            ),
+        ]
+
+    def get_related(self, request, obj):
+        profiles = obj.openvpn_profiles.restrict(request.user, 'view')
+        return 'OpenVPN Profiles', tables.OpenVPNProfileTable(profiles, exclude=('pk',), orderable=False)
+
+
+standard_views(
+    models.OpenVPNTLSProfile,
+    tables.OpenVPNTLSProfileTable,
+    filtersets.OpenVPNTLSProfileFilterSet,
+    forms.OpenVPNTLSProfileFilterForm,
+    forms.OpenVPNTLSProfileForm,
+    forms.OpenVPNTLSProfileBulkEditForm,
+    queryset=models.OpenVPNTLSProfile.objects.prefetch_related('tags'),
+    edit_template=CONDITIONAL_EDIT_TEMPLATE,
+)
+
+
+#
+# OpenVPN Data Channel Profile
+#
+
+
+@register_model_view(models.OpenVPNDataChannelProfile)
+class OpenVPNDataChannelProfileView(DetailView):
+    queryset = models.OpenVPNDataChannelProfile.objects.all()
+
+    def get_sections(self, obj):
+        return [
+            ('Data Channel Profile', common_rows(obj)),
+            (
+                'Data Channel',
+                [
+                    ('Data Ciphers (negotiated)', choice_badges(OpenVpnDataCipherChoices, obj.data_ciphers)),
+                    ('Data Cipher Fallback', choice_badges(OpenVpnDataCipherChoices, obj.data_ciphers_fallback)),
+                    ('HMAC Digest (--auth)', choice_badges(OpenVpnAuthDigestChoices, obj.auth_digest)),
+                    ('Data Channel Offload', yes_no(obj.dco)),
+                ],
+            ),
+            (
+                'Replay Protection',
+                [('Replay Window (packets)', obj.replay_window), ('Replay Window Time (s)', obj.replay_window_seconds)],
+            ),
+            (
+                'Computed',
+                [
+                    ('AEAD Only', yes_no(obj.aead_only)),
+                    ('Epoch Data Keys (2.7)', yes_no(obj.epoch_data_keys)),
+                    ('Rendered OpenVPN Options', code_block(obj.openvpn_config)),
+                ],
+            ),
+        ]
+
+    def get_related(self, request, obj):
+        profiles = obj.openvpn_profiles.restrict(request.user, 'view')
+        return 'OpenVPN Profiles', tables.OpenVPNProfileTable(profiles, exclude=('pk',), orderable=False)
+
+
+standard_views(
+    models.OpenVPNDataChannelProfile,
+    tables.OpenVPNDataChannelProfileTable,
+    filtersets.OpenVPNDataChannelProfileFilterSet,
+    forms.OpenVPNDataChannelProfileFilterForm,
+    forms.OpenVPNDataChannelProfileForm,
+    forms.OpenVPNDataChannelProfileBulkEditForm,
+    queryset=models.OpenVPNDataChannelProfile.objects.prefetch_related('tags'),
+    edit_template=CONDITIONAL_EDIT_TEMPLATE,
+)
+
+
+#
+# OpenVPN Profile
+#
+
+OPENVPN_PROFILE_QUERYSET = models.OpenVPNProfile.objects.select_related(
+    'tls_profile', 'data_channel_profile', 'compliance_baseline'
+)
+
+
+@register_model_view(models.OpenVPNProfile)
+class OpenVPNProfileView(DetailView):
+    queryset = OPENVPN_PROFILE_QUERYSET
+
+    def get_sections(self, obj):
+        return [
+            (
+                'OpenVPN Profile',
+                [
+                    *common_rows(obj),
+                    ('Status', badge(ProfileStatusChoices, obj.status)),
+                    ('OpenVPN Version', obj.get_openvpn_version_display()),
+                ],
+            ),
+            (
+                'Profiles',
+                [
+                    ('TLS Profile', link(obj.tls_profile)),
+                    ('Data Channel Profile', link(obj.data_channel_profile)),
+                    ('Compliance Baseline', link(obj.compliance_baseline)),
+                ],
+            ),
+            (
+                'Authentication',
+                [
+                    ('Client Certificate', obj.get_client_certificate_display()),
+                    ('User Authentication', obj.get_user_authentication_display()),
+                ],
+            ),
+            ('Computed', [*contract_rows(obj), ('Used by (VPN objects)', obj.used_by)]),
+            compliance_section(obj),
+        ]
+
+    def get_related(self, request, obj):
+        return vpn_table(request, obj.vpns.all())
+
+
+standard_views(
+    models.OpenVPNProfile,
+    tables.OpenVPNProfileTable,
+    filtersets.OpenVPNProfileFilterSet,
+    forms.OpenVPNProfileFilterForm,
+    forms.OpenVPNProfileForm,
+    forms.OpenVPNProfileBulkEditForm,
+    queryset=OPENVPN_PROFILE_QUERYSET.prefetch_related('tags'),
+)
+
+
+#
+# AAA
+#
+
+
+def aaa_profile_table(request, queryset):
+    profiles = queryset.restrict(request.user, 'view')
+    return 'AAA Profiles', tables.AAAProfileTable(profiles, exclude=('pk',), orderable=False)
+
+
+@register_model_view(models.Authentication)
+class AuthenticationView(DetailView):
+    queryset = models.Authentication.objects.all()
+
+    def get_sections(self, obj):
+        return [
+            ('Authentication', [*common_rows(obj), ('Authentication Type', obj.get_authentication_type_display())]),
+            (
+                'Credentials (references only)',
+                [
+                    ('Pre-Shared Key URL to Vault', code(obj.psk_ref)),
+                    ('Certificate', reference(obj.certificate)),
+                    ('CA', reference(obj.ca)),
+                ],
+            ),
+        ]
+
+    def get_related(self, request, obj):
+        return aaa_profile_table(request, obj.aaa_profiles.all())
+
+
+standard_views(
+    models.Authentication,
+    tables.AuthenticationTable,
+    filtersets.AuthenticationFilterSet,
+    forms.AuthenticationFilterForm,
+    forms.AuthenticationForm,
+    forms.AuthenticationBulkEditForm,
+    queryset=models.Authentication.objects.prefetch_related('tags'),
+    edit_template=CONDITIONAL_EDIT_TEMPLATE,
+)
+
+
+@register_model_view(models.Authorization)
+class AuthorizationView(DetailView):
+    queryset = models.Authorization.objects.all()
+
+    def get_sections(self, obj):
+        return [
+            ('Authorization', common_rows(obj)),
+            (
+                'Rules',
+                [
+                    ('Certificate Distinguished Name REGEX', code(obj.cert_dn)),
+                    ('OCSP', yes_no(obj.ocsp)),
+                    ('Per Tunnel RADIUS rules', yes_no(obj.per_tunnel_rules)),
+                    ('MOBIKE', yes_no(obj.mobike)),
+                ],
+            ),
+        ]
+
+    def get_related(self, request, obj):
+        return aaa_profile_table(request, obj.aaa_profiles.all())
+
+
+standard_views(
+    models.Authorization,
+    tables.AuthorizationTable,
+    filtersets.AuthorizationFilterSet,
+    forms.AuthorizationFilterForm,
+    forms.AuthorizationForm,
+    forms.AuthorizationBulkEditForm,
+    queryset=models.Authorization.objects.prefetch_related('tags'),
+)
+
+
+@register_model_view(models.Accounting)
+class AccountingView(DetailView):
+    queryset = models.Accounting.objects.select_related('config_context', 'config_template')
+
+    def get_sections(self, obj):
+        return [
+            ('Accounting', common_rows(obj)),
+            (
+                'Rules',
+                [
+                    ('List of accounting rules', code_block(obj.rules)),
+                    ('Config Context', link(obj.config_context)),
+                    ('Config Template', link(obj.config_template)),
+                ],
+            ),
+        ]
+
+    def get_related(self, request, obj):
+        return aaa_profile_table(request, obj.aaa_profiles.all())
+
+
+standard_views(
+    models.Accounting,
+    tables.AccountingTable,
+    filtersets.AccountingFilterSet,
+    forms.AccountingFilterForm,
+    forms.AccountingForm,
+    forms.AccountingBulkEditForm,
+    queryset=models.Accounting.objects.select_related('config_context', 'config_template').prefetch_related('tags'),
+)
+
+
+@register_model_view(models.AAAProfile)
+class AAAProfileView(DetailView):
+    queryset = models.AAAProfile.objects.select_related('accounting')
+
+    def get_sections(self, obj):
+        return [
+            ('AAA Profile', [*common_rows(obj), ('AAA Type', obj.get_aaa_type_display())]),
+            (
+                'AAA',
+                [
+                    ('Authentication', links(obj.authentications.all())),
+                    ('Authorization', links(obj.authorizations.all())),
+                    ('Accounting', link(obj.accounting)),
+                ],
+            ),
+        ]
+
+    def get_related(self, request, obj):
+        return vpn_table(request, obj.vpns.all())
+
+
+standard_views(
+    models.AAAProfile,
+    tables.AAAProfileTable,
+    filtersets.AAAProfileFilterSet,
+    forms.AAAProfileFilterForm,
+    forms.AAAProfileForm,
+    forms.AAAProfileBulkEditForm,
+    queryset=models.AAAProfile.objects.select_related('accounting').prefetch_related(
+        'authentications', 'authorizations', 'tags'
+    ),
+)
+
+
+#
+# Connection Profile / Gateway
+#
+
+
+@register_model_view(models.ConnectionProfile)
+class ConnectionProfileView(DetailView):
+    queryset = models.ConnectionProfile.objects.all()
+
+    def get_sections(self, obj):
+        return [
+            (
+                'Connection Profile',
+                [
+                    *common_rows(obj),
+                    ('Connection Profile Type', badge(ConnectionTypeChoices, obj.connection_type)),
+                    ('Protocol', obj.get_protocol_display()),
+                ],
+            ),
+            (
+                'Site-to-Site',
+                [
+                    ('Remote Gateway IPs', links(obj.remote_gateways.all())),
+                    ('VPN Tunnel Routing', obj.get_routing_display() if obj.routing else None),
+                ],
+            ),
+            ('Networks', [('Remote Networks', links(obj.remote_networks.all()))]),
+        ]
+
+    def get_related(self, request, obj):
+        gateways = obj.gateways.restrict(request.user, 'view')
+        return 'VPN Gateways', tables.VPNGatewayTable(gateways, exclude=('pk', 'profile'), orderable=False)
+
+    def get_extra_context(self, request, instance):
+        context = super().get_extra_context(request, instance)
+        if request.user.has_perm('netbox_vpnaas.add_vpngateway'):
+            add_url = reverse('plugins:netbox_vpnaas:vpngateway_add')
+            context['related_add_url'] = f'{add_url}?profile={instance.pk}&return_url={instance.get_absolute_url()}'
+        return context
+
+
+standard_views(
+    models.ConnectionProfile,
+    tables.ConnectionProfileTable,
+    filtersets.ConnectionProfileFilterSet,
+    forms.ConnectionProfileFilterForm,
+    forms.ConnectionProfileForm,
+    forms.ConnectionProfileBulkEditForm,
+    queryset=models.ConnectionProfile.objects.prefetch_related('remote_gateways', 'remote_networks', 'tags'),
+    edit_template=CONDITIONAL_EDIT_TEMPLATE,
+)
+
+GATEWAY_QUERYSET = models.VPNGateway.objects.select_related(
+    'profile', 'device__platform', 'virtual_machine__platform', 'interface', 'vm_interface', 'ip_address'
+)
+
+
+@register_model_view(models.VPNGateway)
+class VPNGatewayView(DetailView):
+    queryset = GATEWAY_QUERYSET
+
+    def get_sections(self, obj):
+        return [
+            ('VPN Gateway', [*common_rows(obj), ('Connection Profile', link(obj.profile))]),
+            (
+                'Endpoint',
+                [
+                    ('Gateway Type', obj.get_endpoint_type_display()),
+                    ('VPN Gateway', link(obj.endpoint)),
+                    ('Platform', link(obj.platform)),
+                    ('Interface on Gateway', link(obj.endpoint_interface)),
+                    ('IP address', link(obj.ip_address)),
+                ],
+            ),
+            ('Networks', [('Subnet behind gateway', links(obj.vpn_subnets.all()))]),
+        ]
+
+    def get_related(self, request, obj):
+        return vpn_table(request, models.VPN.objects.filter(cp=obj.profile_id))
+
+
+standard_views(
+    models.VPNGateway,
+    tables.VPNGatewayTable,
+    filtersets.VPNGatewayFilterSet,
+    forms.VPNGatewayFilterForm,
+    forms.VPNGatewayForm,
+    forms.VPNGatewayBulkEditForm,
+    queryset=GATEWAY_QUERYSET.prefetch_related('vpn_subnets', 'tags'),
+    edit_template=CONDITIONAL_EDIT_TEMPLATE,
+)
+
+
+#
+# VPN / VPN Service
+#
+
+VPN_QUERYSET = models.VPN.objects.select_related('cp', 'aaa', 'ipsec_profile', 'openvpn_profile')
+
+
+@register_model_view(models.VPN)
+class VPNView(DetailView):
+    queryset = VPN_QUERYSET
+
+    def get_sections(self, obj):
+        profile = obj.security_profile
+        return [
+            ('VPN', common_rows(obj)),
+            (
+                'Profiles',
+                [
+                    ('VPN Connection Profile', link(obj.cp)),
+                    ('VPN AAA Profile', link(obj.aaa)),
+                    ('Security Profile', link(profile)),
+                    ('Security Profile Type', profile._meta.verbose_name if profile else None),
+                ],
+            ),
+            ('AAA Contract (from the security profile)', contract_rows(profile) if profile else []),
+            ('VPN Services', [('VPN Services', links(obj.services.all()))]),
+        ]
+
+    def get_related(self, request, obj):
+        gateways = models.VPNGateway.objects.filter(profile=obj.cp_id).restrict(request.user, 'view')
+        return 'VPN Gateways', tables.VPNGatewayTable(gateways, exclude=('pk',), orderable=False)
+
+
+standard_views(
+    models.VPN,
+    tables.VPNTable,
+    filtersets.VPNFilterSet,
+    forms.VPNFilterForm,
+    forms.VPNForm,
+    forms.VPNBulkEditForm,
+    queryset=VPN_QUERYSET.prefetch_related('services', 'tags'),
+)
+
+
+@register_model_view(models.VPNService)
+class VPNServiceView(DetailView):
+    queryset = models.VPNService.objects.select_related('config_context', 'config_template')
+    template_name = 'netbox_vpnaas/vpnservice.html'
+
+    def get_sections(self, obj):
+        return [
+            ('VPN Service', [*common_rows(obj), ('VPNs', links(obj.vpns.order_by('name')))]),
+            (
+                'Configuration',
+                [
+                    ('Assigned config context', link(obj.config_context)),
+                    ('Assigned config template', link(obj.config_template)),
+                ],
+            ),
+        ]
+
+    def get_extra_context(self, request, instance):
+        context = super().get_extra_context(request, instance)
+        context['gateway_rows'] = instance.gateway_rows()
+        context['service_actions'] = VPNServiceActionChoices.CHOICES
+        context['can_trigger'] = request.user.has_perm('netbox_vpnaas.change_vpnservice', instance)
+        return context
+
+
+@register_model_view(models.VPNService, 'action', path='action')
+class VPNServiceActionView(View):
+    """POST: fire a ReDeploy / ReApply / Stop / OS Patch / SW Upgrade event for the selected gateways."""
+
+    def get(self, request, pk):
+        return redirect(get_object_or_404(models.VPNService.objects.restrict(request.user, 'view'), pk=pk))
+
+    def post(self, request, pk):
+        service = get_object_or_404(models.VPNService.objects.restrict(request.user, 'change'), pk=pk)
+        action = request.POST.get('action')
+        labels = {value: label for value, label, _color in VPNServiceActionChoices.CHOICES}
+        if action not in labels:
+            messages.error(request, 'Unknown action.')
+            return redirect(service)
+        selected = set(request.POST.getlist('gateway'))
+        rows = [(vpn, gw) for vpn, gw in service.gateway_rows() if f'{vpn.pk}:{gw.pk}' in selected]
+        if not rows:
+            messages.warning(request, f'{labels[action]}: select at least one VPN gateway.')
+            return redirect(service)
+        trigger_action(service, action, rows, request)
+        messages.success(request, f'{labels[action]} triggered for {len(rows)} VPN gateway(s).')
+        return redirect(service)
+
+
+standard_views(
+    models.VPNService,
+    tables.VPNServiceTable,
+    filtersets.VPNServiceFilterSet,
+    forms.VPNServiceFilterForm,
+    forms.VPNServiceForm,
+    forms.VPNServiceBulkEditForm,
+    queryset=models.VPNService.objects.select_related('config_context', 'config_template').prefetch_related(
+        'vpns', 'tags'
+    ),
+)

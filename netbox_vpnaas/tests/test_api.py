@@ -294,3 +294,129 @@ class IPsecProfileAPITestCase(APITestCase):
         make_ipsec_profile('plain', ike_policy=self.ike_policy, ipsec_policy=self.ipsec_policy)
         response = self.client.get(api_url('ipsecprofile-list'), {'compliance_state': 'not-evaluated'})
         self.assertEqual([r['name'] for r in response.json()['results']], ['plain'])
+
+
+class VPNAPITestCase(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        from .helpers import make_aaa_profile, make_authentication, make_connection_profile, make_openvpn_profile
+
+        cls.cp = make_connection_profile()
+        cls.aaa = make_aaa_profile(authentications=[make_authentication('psk')])
+        policy = make_ike_policy('psk-ike', proposals=[make_ike_proposal('psk-p')], peer_auth_type='psk')
+        cls.ipsec = make_ipsec_profile('IPSEC-PSK', ike_policy=policy)
+        cls.ovpn = make_openvpn_profile()
+
+    def test_security_profile_by_id_follows_protocol(self):
+        response = self.post(
+            'vpn', {'name': 'VPN1', 'cp': self.cp.pk, 'aaa': self.aaa.pk, 'security_profile': self.ipsec.pk}
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        body = response.json()
+        self.assertEqual(body['security_profile']['id'], self.ipsec.pk)
+        self.assertEqual(body['security_profile']['type'], 'ipsec')
+        self.assertNotIn('ipsec_profile', body)  # one field in the API
+
+    def test_security_profile_type_mismatch(self):
+        response = self.post(
+            'vpn',
+            {
+                'name': 'VPN1',
+                'cp': self.cp.pk,
+                'aaa': self.aaa.pk,
+                'security_profile': {'type': 'openvpn', 'id': self.ovpn.pk},
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('security_profile', response.json())
+
+    def test_security_profile_required(self):
+        response = self.post('vpn', {'name': 'VPN1', 'cp': self.cp.pk, 'aaa': self.aaa.pk})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('security_profile', response.json())
+
+    def test_protected_profile_delete_conflict(self):
+        self.post('vpn', {'name': 'VPN1', 'cp': self.cp.pk, 'aaa': self.aaa.pk, 'security_profile': self.ipsec.pk})
+        response = self.client.delete(api_url('ipsecprofile-detail', self.ipsec.pk))
+        self.assertEqual(response.status_code, 409)
+
+
+class ConnectionAPITestCase(APITestCase):
+    def test_connection_profile_and_gateway(self):
+        from .helpers import make_device, make_ip, make_prefix
+
+        network = make_prefix('10.60.0.0/24')
+        response = self.post(
+            'connectionprofile',
+            {'name': 'cp', 'connection_type': 'remote-access', 'protocol': 'openvpn', 'remote_networks': [network.pk]},
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        cp_id = response.json()['id']
+        # Site-to-site needs host remote gateway IPs.
+        response = self.post(
+            'connectionprofile',
+            {
+                'name': 's2s',
+                'connection_type': 'site-to-site',
+                'protocol': 'ipsec',
+                'routing': 'static',
+                'remote_networks': [network.pk],
+                'remote_gateways': [make_ip('203.0.113.0/24').pk],
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('remote_gateways', response.json())
+
+        device = make_device('gw-dev', platform='strongswan')
+        response = self.post(
+            'vpngateway',
+            {'name': 'gw', 'profile': cp_id, 'device': device.pk, 'vpn_subnets': [make_prefix('10.99.0.0/24').pk]},
+        )
+        self.assertEqual(response.status_code, 400)  # not a remote network of the profile
+        interface = device.interfaces.get()
+        ip = make_ip('198.51.100.7/32', assigned_to=interface)
+        response = self.post(
+            'vpngateway',
+            {
+                'name': 'gw',
+                'profile': cp_id,
+                'device': device.pk,
+                'interface': interface.pk,
+                'vpn_subnets': [network.pk],
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(response.json()['platform']['slug'], 'strongswan')
+        self.assertEqual(response.json()['ip_address']['id'], ip.pk)  # the interface's only IP, pre-selected
+
+
+class AAAAPITestCase(APITestCase):
+    def test_authentication_psk_reference_only(self):
+        response = self.post('authentication', {'name': 'psk', 'authentication_type': 'psk', 'psk_ref': 'plain-secret'})
+        self.assertEqual(response.status_code, 400)
+        response = self.post(
+            'authentication',
+            {'name': 'psk', 'authentication_type': 'psk', 'psk_ref': 'https://vault.example.com/v1/psk'},
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+
+    def test_certificate_from_plugin(self):
+        from .helpers import make_pki_certificate
+
+        certificate, ca = make_pki_certificate()
+        response = self.post(
+            'authentication',
+            {
+                'name': 'cert',
+                'authentication_type': 'certificate',
+                'pki_certificate_id': certificate.pk,
+                'pki_ca_id': ca.pk,
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(response.json()['certificate']['display'], str(certificate))
+        auth_id = response.json()['id']
+        response = self.post('aaaprofile', {'name': 'aaa', 'aaa_type': 'radius', 'authentications': [auth_id]})
+        self.assertEqual(response.status_code, 201, response.content)
+        response = self.post('aaaprofile', {'name': 'empty', 'aaa_type': 'local', 'authentications': []})
+        self.assertEqual(response.status_code, 400)

@@ -1,37 +1,48 @@
 """
-Keeps the stored compliance state of IPsec profiles current (security spec §4): it is recalculated on save of the
-profile itself (IPsecProfile.save) and, here, whenever a linked proposal, policy or baseline changes — including a
-policy's ordered proposal list (m2m_changed).
+Keeps the stored compliance state of security profiles current (security spec §4 / §5): it is recalculated on save
+of the profile itself and, here, whenever a linked proposal, policy, TLS / data channel profile or baseline changes
+— including a policy's ordered proposal list (m2m_changed).
 """
 
 from django.db.models.signals import m2m_changed, post_save
 from django.dispatch import receiver
 
-from .models import ComplianceBaseline, IKEPolicy, IKEProposal, IPsecPolicy, IPsecProfile, IPsecProposal
+from .models import (
+    ComplianceBaseline,
+    IKEPolicy,
+    IKEProposal,
+    IPsecPolicy,
+    IPsecProfile,
+    IPsecProposal,
+    OpenVPNDataChannelProfile,
+    OpenVPNProfile,
+    OpenVPNTLSProfile,
+)
 
-# Linked model -> lookup from IPsecProfile to it.
+# Linked model -> [(profile model, lookup from the profile to it)].
 PROFILE_LOOKUPS = {
-    IKEProposal: 'ike_policy__proposals',
-    IKEPolicy: 'ike_policy',
-    IPsecProposal: 'ipsec_policy__proposals',
-    IPsecPolicy: 'ipsec_policy',
-    ComplianceBaseline: 'compliance_baseline',
+    IKEProposal: [(IPsecProfile, 'ike_policy__proposals')],
+    IKEPolicy: [(IPsecProfile, 'ike_policy')],
+    IPsecProposal: [(IPsecProfile, 'ipsec_policy__proposals')],
+    IPsecPolicy: [(IPsecProfile, 'ipsec_policy')],
+    OpenVPNTLSProfile: [(OpenVPNProfile, 'tls_profile')],
+    OpenVPNDataChannelProfile: [(OpenVPNProfile, 'data_channel_profile')],
+    ComplianceBaseline: [(IPsecProfile, 'compliance_baseline'), (OpenVPNProfile, 'compliance_baseline')],
 }
 
 
 def recalculate_for(instance):
-    lookup = PROFILE_LOOKUPS[type(instance)]
-    IPsecProfile.recalculate(IPsecProfile.objects.filter(**{lookup: instance}))
+    for profile_model, lookup in PROFILE_LOOKUPS[type(instance)]:
+        profile_model.recalculate(profile_model.objects.filter(**{lookup: instance}))
 
 
-@receiver(post_save, sender=IKEProposal)
-@receiver(post_save, sender=IKEPolicy)
-@receiver(post_save, sender=IPsecProposal)
-@receiver(post_save, sender=IPsecPolicy)
-@receiver(post_save, sender=ComplianceBaseline)
 def linked_object_saved(sender, instance, raw=False, **kwargs):
     if not raw:
         recalculate_for(instance)
+
+
+for model in PROFILE_LOOKUPS:
+    post_save.connect(linked_object_saved, sender=model, dispatch_uid=f'netbox_vpnaas_compliance_{model.__name__}')
 
 
 @receiver(m2m_changed, sender=IKEPolicy.proposals.through)

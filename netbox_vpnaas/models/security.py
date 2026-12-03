@@ -31,7 +31,7 @@ from ..choices import (
     UserAuthenticationModeChoices,
     UserAuthTransportChoices,
 )
-from .base import Validator, VPNaaSModel, deprecated_labels, empty
+from .base import Validator, VPNaaSModel, deprecated_labels, empty, names
 
 # Signature schemes that need the RFC 7427 "digital signature" authentication method.
 DIGITAL_SIGNATURE_ONLY_SCHEMES = {
@@ -61,7 +61,7 @@ ECDSA_METHODS = {
 def choice_array(choice_set, base=models.CharField, **kwargs):
     """Ordered multi-choice of static values (order = preference)."""
     if base is models.CharField:
-        base_field = models.CharField(max_length=30, choices=choice_set)
+        base_field = models.CharField(max_length=50, choices=choice_set)
     else:
         base_field = base(choices=choice_set)
     return ArrayField(base_field=base_field, **kwargs)
@@ -206,8 +206,11 @@ class HiddenFieldsMixin:
     def apply_hidden(self, v):
         hidden = self.normalize_fields()
         for name, reason in hidden.items():
+            field = self._meta.get_field(name)
+            if field.many_to_many:
+                continue  # checked by the model's clean() against the values being saved (M2MValuesMixin)
             value = getattr(self, name)
-            if isinstance(self._meta.get_field(name), models.BooleanField):
+            if isinstance(field, models.BooleanField):
                 if value:
                     v.add(name, f'Must be empty: this field is hidden because {reason}.')
                 continue
@@ -619,13 +622,23 @@ class IKEPolicy(OrderedProposalsMixin, HiddenFieldsMixin, VPNaaSModel):
             if proposal.ike_version != self.ike_version:
                 v.add('ike_version', f'Proposal {proposal} uses another IKE version.')
 
+        if self.pk and self.peer_auth_type:
+            from .vpn import VPN
+
+            for vpn in VPN.objects.filter(ipsec_profile__ike_policy=self).select_related('aaa').distinct():
+                wrong = [a for a in vpn.aaa.authentications.all() if a.authentication_type != self.peer_auth_type]
+                if wrong:
+                    v.add('peer_auth_type', f'VPN {vpn} authenticates with {names(wrong)} (AAA).')
+
         if self.pk and v1:
             blocked = self.ipsec_profiles.exclude(compliance_baseline__isnull=True).exclude(
                 compliance_baseline__allow_ikev1=True
             )
             if blocked.exists():
-                names = ', '.join(sorted(str(p) for p in blocked))
-                v.add('ike_version', f'IKEv1 is not allowed by the compliance baseline of IPsec profiles: {names}.')
+                v.add(
+                    'ike_version',
+                    f'IKEv1 is not allowed by the compliance baseline of IPsec profiles: {names(blocked)}.',
+                )
 
         if v.errors:
             raise ValidationError(v.errors)

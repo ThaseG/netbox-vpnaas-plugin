@@ -577,3 +577,190 @@ class ControlChannelWrappingChoices(MetaChoiceSet):
     )
     CHOICES = _choices(ITEMS)
     META = _meta(ITEMS)
+
+
+class OpenVpnCryptoLibraryChoices(MetaChoiceSet):
+    """Flags: tls13, mlkem (PQ TLS groups), mldsa (PQ certificates)."""
+
+    ITEMS = (
+        _c('openssl-3.5', 'OpenSSL 3.5+', R, flags=('tls13', 'mlkem', 'mldsa')),
+        _c('openssl-3.0', 'OpenSSL 3.0 – 3.4', A, flags=('tls13',)),
+        _c('aws-lc', 'AWS-LC', A, flags=('tls13', 'mlkem')),
+        _c('mbedtls-4', 'mbedTLS 4.x', A, flags=('tls13',), note='PQ support'),
+        _c('mbedtls-3', 'mbedTLS 3.x', D, note='TLS 1.2 only in OpenVPN context'),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+class OpenVpnAuthDigestChoices(MetaChoiceSet):
+    ITEMS = (
+        _c('SHA256', 'HMAC-SHA256', R),
+        _c('SHA384', 'HMAC-SHA384', R),
+        _c('SHA512', 'HMAC-SHA512', R),
+        _c('SHA1', 'HMAC-SHA1', D),
+        _c('MD5', 'HMAC-MD5', F),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+class Tls13CipherSuiteChoices(MetaChoiceSet):
+    ITEMS = (
+        _c('TLS_AES_256_GCM_SHA384', 'TLS_AES_256_GCM_SHA384', R),
+        _c('TLS_CHACHA20_POLY1305_SHA256', 'TLS_CHACHA20_POLY1305_SHA256', R),
+        _c('TLS_AES_128_GCM_SHA256', 'TLS_AES_128_GCM_SHA256', R),
+        _c('TLS_AES_128_CCM_SHA256', 'TLS_AES_128_CCM_SHA256', A),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+class Tls12CipherChoices(MetaChoiceSet):
+    """Only ECDHE + AEAD suites are offered (Rule 2.1)."""
+
+    ITEMS = (
+        _c('TLS-ECDHE-ECDSA-WITH-AES-256-GCM-SHA384', 'ECDHE-ECDSA AES-256-GCM', R),
+        _c('TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384', 'ECDHE-RSA AES-256-GCM', R),
+        _c('TLS-ECDHE-ECDSA-WITH-CHACHA20-POLY1305-SHA256', 'ECDHE-ECDSA ChaCha20-Poly1305', R),
+        _c('TLS-ECDHE-RSA-WITH-CHACHA20-POLY1305-SHA256', 'ECDHE-RSA ChaCha20-Poly1305', R),
+        _c('TLS-ECDHE-ECDSA-WITH-AES-128-GCM-SHA256', 'ECDHE-ECDSA AES-128-GCM', A),
+        _c('TLS-ECDHE-RSA-WITH-AES-128-GCM-SHA256', 'ECDHE-RSA AES-128-GCM', A),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+class TlsCertProfileChoices(MetaChoiceSet):
+    ITEMS = (
+        _c('suiteb', 'Suite B (ECDSA P-256/P-384 only)', R),
+        _c('preferred', 'Preferred (RSA >= 2048, no SHA1)', R),
+        _c('legacy', 'Legacy (allows SHA1, RSA 1024)', D),
+        _c('insecure', 'Insecure (anything)', F),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+class CertificateTrustModelChoices(MetaChoiceSet):
+    """OpenVPN; the CA / fingerprint data itself is set in the VPN section."""
+
+    ITEMS = (
+        _c('pki-ca', 'PKI – CA chain + CRL', R),
+        _c('peer-fingerprint', 'Pinned peer fingerprints (SHA-256)', A, note='Small / static deployments only'),
+    )
+    CHOICES = _choices(ITEMS)
+    META = _meta(ITEMS)
+
+
+class OpenVPNVersionChoices(ChoiceSet):
+    VERSION_2_7 = '2.7'
+
+    CHOICES = [(VERSION_2_7, 'OpenVPN 2.7')]
+
+
+class ClientCertificateChoices(ChoiceSet):
+    """--verify-client-cert (none is not modeled, Rule 2.1)."""
+
+    REQUIRED = 'required'
+    OPTIONAL = 'optional'
+
+    CHOICES = [
+        (REQUIRED, 'Required'),
+        (OPTIONAL, 'Optional'),
+    ]
+
+
+#
+# AAA
+#
+
+
+class AuthenticationTypeChoices(ChoiceSet):
+    """Values match PeerAuthTypeChoices, so a VPN can compare them directly (AAA contract)."""
+
+    PSK = 'psk'
+    CERTIFICATE = 'certificate'
+
+    CHOICES = [
+        (PSK, 'PSK'),
+        (CERTIFICATE, 'Certificate'),
+    ]
+
+
+class AAATypeChoices(ChoiceSet):
+    LOCAL = 'local'
+    RADIUS = 'radius'
+
+    CHOICES = [
+        (LOCAL, 'Local'),
+        (RADIUS, 'RADIUS'),
+    ]
+
+
+#
+# Connection Profile / Gateway
+#
+
+
+class ConnectionTypeChoices(ChoiceSet):
+    REMOTE_ACCESS = 'remote-access'
+    SITE_TO_SITE = 'site-to-site'
+
+    CHOICES = [
+        (REMOTE_ACCESS, 'Remote Access', 'blue'),
+        (SITE_TO_SITE, 'Site-to-Site', 'purple'),
+    ]
+
+
+class ConnectionProtocolChoices(ChoiceSet):
+    """Remote access: IPsec or OpenVPN. Site-to-site: IPsec only."""
+
+    IPSEC = 'ipsec'
+    OPENVPN = 'openvpn'
+
+    CHOICES = [
+        (IPSEC, 'IPsec'),
+        (OPENVPN, 'OpenVPN'),
+    ]
+
+
+class RoutingChoices(ChoiceSet):
+    STATIC = 'static'
+    DYNAMIC = 'dynamic'
+
+    CHOICES = [
+        (STATIC, 'Static'),
+        (DYNAMIC, 'Dynamic'),
+    ]
+
+
+class EndpointTypeChoices(ChoiceSet):
+    DEVICE = 'device'
+    VIRTUAL_MACHINE = 'virtual-machine'
+
+    CHOICES = [
+        (DEVICE, 'Device'),
+        (VIRTUAL_MACHINE, 'Virtual Machine'),
+    ]
+
+
+#
+# VPN Service actions (security spec: "VPN Service action buttons send a webhook")
+#
+
+
+class VPNServiceActionChoices(ChoiceSet):
+    REDEPLOY = 'redeploy'
+    REAPPLY = 'reapply'
+    STOP = 'stop'
+    OS_PATCH = 'os-patch'
+    SW_UPGRADE = 'sw-upgrade'
+
+    CHOICES = [
+        (REDEPLOY, 'ReDeploy', 'blue'),
+        (REAPPLY, 'ReApply', 'cyan'),
+        (STOP, 'Stop', 'red'),
+        (OS_PATCH, 'OS Patch', 'orange'),
+        (SW_UPGRADE, 'SW Upgrade', 'purple'),
+    ]

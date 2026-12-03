@@ -1,0 +1,73 @@
+{% extends 'netbox_vpnaas/object_detail.html' %}
+
+{% comment %}
+  VPN Service: every gateway of every VPN with a checkbox, and the action buttons (VPN spec). An action fires a
+  NetBox event (see events.py) carrying all VPN Service fields plus the selected gateways.
+{% endcomment %}
+
+{% block extra_content %}
+  <div class="row mb-3">
+    <div class="col col-md-12">
+      <form method="post" action="{% url 'plugins:netbox_vpnaas:vpnservice_action' pk=object.pk %}">
+        {% csrf_token %}
+        <div class="card">
+          <h2 class="card-header">
+            VPN Gateways
+            {% if can_trigger %}
+              <span class="float-end">
+                {% for value, label, color in service_actions %}
+                  <button type="submit" name="action" value="{{ value }}" class="btn btn-sm btn-{{ color }}">{{ label }}</button>
+                {% endfor %}
+              </span>
+            {% endif %}
+          </h2>
+          <table class="table table-hover">
+            <thead>
+              <tr>
+                <th>
+                  {% if can_trigger %}<input type="checkbox" class="form-check-input" id="select-all-gateways" title="Select all">{% endif %}
+                </th>
+                <th>VPN Name</th>
+                <th>VPN Gateway Name</th>
+                <th>VPN Gateway vpnSubnets</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for vpn, gateway in gateway_rows %}
+                <tr>
+                  <td>
+                    {% if can_trigger %}
+                      <input type="checkbox" class="form-check-input gateway-select" name="gateway" value="{{ vpn.pk }}:{{ gateway.pk }}">
+                    {% endif %}
+                  </td>
+                  <td><a href="{{ vpn.get_absolute_url }}">{{ vpn }}</a></td>
+                  <td><a href="{{ gateway.get_absolute_url }}">{{ gateway }}</a></td>
+                  <td>
+                    {% for subnet in gateway.vpn_subnets.all %}
+                      <a href="{{ subnet.get_absolute_url }}">{{ subnet }}</a>{% if not forloop.last %}, {% endif %}
+                    {% endfor %}
+                  </td>
+                </tr>
+              {% empty %}
+                <tr><td colspan="4" class="text-muted">No VPN gateways: add gateways to the VPNs' connection profiles.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </form>
+    </div>
+  </div>
+{% endblock extra_content %}
+
+{% block javascript %}
+  {{ block.super }}
+  <script>
+    (function () {
+      var all = document.getElementById('select-all-gateways');
+      if (!all) { return; }
+      all.addEventListener('change', function () {
+        document.querySelectorAll('.gateway-select').forEach(function (box) { box.checked = all.checked; });
+      });
+    })();
+  </script>
+{% endblock javascript %}

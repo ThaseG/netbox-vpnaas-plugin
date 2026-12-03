@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Seeds the freshly-deployed NetBox instance with representative demo data
-(manufacturers, platforms, and one of every netbox_vpnaas object type) via the
-REST API, so there's something real to look at when showcasing/testing the
-plugin manually.
+(platforms, gateway devices / VMs with interfaces and IPs, prefixes, a config
+context / template, netbox-certificate-plugin objects, and one of every
+netbox_vpnaas object type) via the REST API, so there's something real to look
+at when showcasing/testing the plugin manually.
 
 Every CI deploy wipes the database (ci/scripts/pre-cleanup.sh), so this
 always runs against an empty instance — no need to worry about existing
@@ -68,6 +69,37 @@ REFERENCE_FIELDS = {
     'dcim/platforms/': {
         'manufacturer': 'dcim/manufacturers/',
     },
+    'dcim/device-types/': {
+        'manufacturer': 'dcim/manufacturers/',
+    },
+    'dcim/devices/': {
+        'site': 'dcim/sites/',
+        'device_type': 'dcim/device-types/',
+        'role': 'dcim/device-roles/',
+        'platform': 'dcim/platforms/',
+    },
+    'dcim/interfaces/': {
+        'device': 'dcim/devices/',
+    },
+    'virtualization/clusters/': {
+        'type': 'virtualization/cluster-types/',
+    },
+    'virtualization/virtual-machines/': {
+        'cluster': 'virtualization/clusters/',
+        'platform': 'dcim/platforms/',
+    },
+    'virtualization/interfaces/': {
+        'virtual_machine': 'virtualization/virtual-machines/',
+    },
+    'ipam/ip-addresses/': {
+        'assigned_object_id': None,  # "<endpoint>::<key>" (dcim or VM interface)
+    },
+    'plugins/pki/cas/': {
+        'protocol': 'plugins/pki/protocols/',
+    },
+    'plugins/pki/certificates/': {
+        'ca': 'plugins/pki/cas/',
+    },
     'plugins/vpnaas/ike-policies/': {
         'proposals': 'plugins/vpnaas/ike-proposals/',
     },
@@ -79,10 +111,52 @@ REFERENCE_FIELDS = {
         'ipsec_policy': 'plugins/vpnaas/ipsec-policies/',
         'compliance_baseline': 'plugins/vpnaas/compliance-baselines/',
     },
+    'plugins/vpnaas/openvpn-profiles/': {
+        'tls_profile': 'plugins/vpnaas/openvpn-tls-profiles/',
+        'data_channel_profile': 'plugins/vpnaas/openvpn-data-channel-profiles/',
+        'compliance_baseline': 'plugins/vpnaas/compliance-baselines/',
+    },
+    'plugins/vpnaas/authentication/': {
+        'pki_certificate_id': 'plugins/pki/certificates/',
+        'pki_ca_id': 'plugins/pki/cas/',
+    },
+    'plugins/vpnaas/accounting/': {
+        'config_context': 'extras/config-contexts/',
+        'config_template': 'extras/config-templates/',
+    },
+    'plugins/vpnaas/profiles/': {
+        'authentications': 'plugins/vpnaas/authentication/',
+        'authorizations': 'plugins/vpnaas/authorization/',
+        'accounting': 'plugins/vpnaas/accounting/',
+    },
+    'plugins/vpnaas/connection-profiles/': {
+        'remote_gateways': 'ipam/ip-addresses/',
+        'remote_networks': 'ipam/prefixes/',
+    },
+    'plugins/vpnaas/gateways/': {
+        'profile': 'plugins/vpnaas/connection-profiles/',
+        'device': 'dcim/devices/',
+        'virtual_machine': 'virtualization/virtual-machines/',
+        'interface': 'dcim/interfaces/',
+        'vm_interface': 'virtualization/interfaces/',
+        'ip_address': 'ipam/ip-addresses/',
+        'vpn_subnets': 'ipam/prefixes/',
+    },
+    'plugins/vpnaas/vpns/': {
+        'cp': 'plugins/vpnaas/connection-profiles/',
+        'aaa': 'plugins/vpnaas/profiles/',
+        'security_profile': None,  # "<endpoint>::<key>" (IPsec or OpenVPN profile)
+    },
+    'plugins/vpnaas/vpn-services/': {
+        'vpns': 'plugins/vpnaas/vpns/',
+        'config_context': 'extras/config-contexts/',
+        'config_template': 'extras/config-templates/',
+    },
 }
 
-# Identity key of each created object, in order of preference.
-IDENTITY_FIELDS = ('slug', 'name', 'model')
+# Identity key of each created object, in order of preference (IP addresses, prefixes and certificates have no
+# name).
+IDENTITY_FIELDS = ('slug', 'name', 'model', 'address', 'prefix', 'cn')
 
 RELATIVE_DATE = re.compile(r'^@today(?:([+-])(\d+))?$')
 RELATIVE_DATETIME = re.compile(r'^@now(?:-(\d+)d)?$')
@@ -130,7 +204,11 @@ def identity(endpoint, payload):
 
 def resolve(value, target_endpoint, created_objects):
     """Look up a single identity-key reference against objects already
-    created (earlier in the JSON file) at target_endpoint."""
+    created (earlier in the JSON file) at target_endpoint. A value of the form
+    "<endpoint>::<key>" names its endpoint itself — for fields that can point
+    at more than one object type (an IP's interface, a VPN's security profile)."""
+    if isinstance(value, str) and '::' in value:
+        target_endpoint, value = value.split('::', 1)
     cache = created_objects.get(target_endpoint, {})
     if value not in cache:
         fail(
@@ -189,7 +267,7 @@ def create_all(data):
             if patch:
                 obj = api('PATCH', f'{endpoint}{obj["id"]}/', prepare(patch, reference_fields, created_objects))
                 print(f'    updated {endpoint}: {obj["display"]} -> {", ".join(sorted(patch))}')
-            if endpoint.startswith('plugins/'):
+            if endpoint.startswith('plugins/vpnaas/'):  # the sibling plugins' pages are theirs to test
                 plugin_pages.append(obj['display_url'])
             key = identity(endpoint, payload)
             if key is not None:
@@ -210,6 +288,17 @@ PLUGIN_LISTS = (
     '/plugins/vpnaas/ipsec-policies/',
     '/plugins/vpnaas/compliance-baselines/',
     '/plugins/vpnaas/ipsec-profiles/',
+    '/plugins/vpnaas/openvpn-tls-profiles/',
+    '/plugins/vpnaas/openvpn-data-channel-profiles/',
+    '/plugins/vpnaas/openvpn-profiles/',
+    '/plugins/vpnaas/authentication/',
+    '/plugins/vpnaas/authorization/',
+    '/plugins/vpnaas/accounting/',
+    '/plugins/vpnaas/profiles/',
+    '/plugins/vpnaas/connection-profiles/',
+    '/plugins/vpnaas/gateways/',
+    '/plugins/vpnaas/vpns/',
+    '/plugins/vpnaas/vpn-services/',
 )
 OBJECT_SUBPAGES = ('', 'edit/', 'delete/', 'changelog/', 'journal/')
 

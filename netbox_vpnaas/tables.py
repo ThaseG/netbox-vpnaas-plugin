@@ -6,17 +6,42 @@ from netbox.tables import NetBoxTable, columns
 from .choices import (
     STATUS_COLORS,
     AuthenticationMethodChoices,
+    CertificateTrustModelChoices,
     ControlChannelWrappingChoices,
     EncryptionAlgorithmChoices,
     IntegrityAlgorithmChoices,
     KeyExchangeMethodChoices,
+    OpenVpnAuthDigestChoices,
+    OpenVpnCryptoLibraryChoices,
     OpenVpnDataCipherChoices,
     PeerAuthTypeChoices,
     PrfAlgorithmChoices,
+    SignatureSchemeChoices,
+    Tls12CipherChoices,
+    Tls13CipherSuiteChoices,
+    TlsCertProfileChoices,
     TlsGroupChoices,
     VPNProtocolChoices,
 )
-from .models import ComplianceBaseline, IKEPolicy, IKEProposal, IPsecPolicy, IPsecProfile, IPsecProposal
+from .models import (
+    VPN,
+    AAAProfile,
+    Accounting,
+    Authentication,
+    Authorization,
+    ComplianceBaseline,
+    ConnectionProfile,
+    IKEPolicy,
+    IKEProposal,
+    IPsecPolicy,
+    IPsecProfile,
+    IPsecProposal,
+    OpenVPNDataChannelProfile,
+    OpenVPNProfile,
+    OpenVPNTLSProfile,
+    VPNGateway,
+    VPNService,
+)
 
 
 def choice_badges(choice_set, values):
@@ -455,3 +480,413 @@ class IPsecProfileTable(NetBoxTable):
             'compliance_state',
             'is_post_quantum',
         )
+
+
+class SecurityProfileColumn(tables.Column):
+    """A VPN's one "Security Profile" (IPsec or OpenVPN)."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault('orderable', False)
+        kwargs.setdefault('empty_values', ())
+        kwargs.setdefault('accessor', 'security_profile')
+        super().__init__(**kwargs)
+
+    def render(self, value):
+        if value is None:
+            return '—'
+        return format_html(
+            '<a href="{}">{}</a> <span class="text-muted">({})</span>',
+            value.get_absolute_url(),
+            value,
+            'IPsec' if value.profile_type == 'ipsec' else 'OpenVPN',
+        )
+
+    def value(self, value):
+        return str(value) if value else ''
+
+
+#
+# OpenVPN
+#
+
+
+class OpenVPNTLSProfileTable(NetBoxTable):
+    name = tables.Column(linkify=True)
+    crypto_library = ChoiceColumn(OpenVpnCryptoLibraryChoices, verbose_name='Crypto Library')
+    tls_version_min = columns.ChoiceFieldColumn(verbose_name='TLS Min')
+    tls_version_max = columns.ChoiceFieldColumn(verbose_name='TLS Max')
+    tls13_cipher_suites = ChoiceArrayColumn(Tls13CipherSuiteChoices, verbose_name='TLS 1.3 Suites')
+    tls12_ciphers = ChoiceArrayColumn(Tls12CipherChoices, verbose_name='TLS 1.2 Ciphers')
+    tls_groups = ChoiceArrayColumn(TlsGroupChoices, verbose_name='TLS Groups')
+    tls_cert_profile = ChoiceColumn(TlsCertProfileChoices, verbose_name='Cert Profile')
+    cert_signature_schemes = ChoiceArrayColumn(SignatureSchemeChoices, verbose_name='Signature Schemes')
+    certificate_trust_model = ChoiceColumn(CertificateTrustModelChoices, verbose_name='Trust Model')
+    control_channel_wrapping = ChoiceColumn(ControlChannelWrappingChoices, verbose_name='Wrapping')
+    tls_auth_digest = ChoiceColumn(OpenVpnAuthDigestChoices, verbose_name='tls-auth Digest')
+    tls_crypt_v2_force_cookie = columns.BooleanColumn(verbose_name='Force Cookie')
+    is_post_quantum = ComputedColumn(verbose_name='Post-Quantum')
+    pq_preferred = ComputedColumn(verbose_name='PQ Preferred')
+    tags = columns.TagColumn(url_name='plugins:netbox_vpnaas:openvpntlsprofile_list')
+
+    class Meta(NetBoxTable.Meta):
+        model = OpenVPNTLSProfile
+        fields = (
+            'pk',
+            'id',
+            'name',
+            'crypto_library',
+            'tls_version_min',
+            'tls_version_max',
+            'tls13_cipher_suites',
+            'tls12_ciphers',
+            'tls_groups',
+            'tls_cert_profile',
+            'cert_signature_schemes',
+            'certificate_trust_model',
+            'control_channel_wrapping',
+            'tls_auth_digest',
+            'tls_crypt_v2_force_cookie',
+            'reneg_seconds',
+            'reneg_bytes',
+            'hand_window_seconds',
+            'tran_window_seconds',
+            'is_post_quantum',
+            'pq_preferred',
+            'description',
+            'comments',
+            'tags',
+            'created',
+            'last_updated',
+        )
+        default_columns = (
+            'name',
+            'crypto_library',
+            'tls_version_min',
+            'tls_groups',
+            'control_channel_wrapping',
+            'is_post_quantum',
+        )
+
+
+class OpenVPNDataChannelProfileTable(NetBoxTable):
+    name = tables.Column(linkify=True)
+    data_ciphers = ChoiceArrayColumn(OpenVpnDataCipherChoices, verbose_name='Data Ciphers')
+    data_ciphers_fallback = ChoiceColumn(OpenVpnDataCipherChoices, verbose_name='Fallback')
+    auth_digest = ChoiceColumn(OpenVpnAuthDigestChoices, verbose_name='HMAC Digest')
+    dco = columns.BooleanColumn(verbose_name='DCO')
+    aead_only = ComputedColumn(verbose_name='AEAD Only')
+    epoch_data_keys = ComputedColumn(verbose_name='Epoch Data Keys')
+    tags = columns.TagColumn(url_name='plugins:netbox_vpnaas:openvpndatachannelprofile_list')
+
+    class Meta(NetBoxTable.Meta):
+        model = OpenVPNDataChannelProfile
+        fields = (
+            'pk',
+            'id',
+            'name',
+            'data_ciphers',
+            'data_ciphers_fallback',
+            'auth_digest',
+            'dco',
+            'replay_window',
+            'replay_window_seconds',
+            'aead_only',
+            'epoch_data_keys',
+            'description',
+            'comments',
+            'tags',
+            'created',
+            'last_updated',
+        )
+        default_columns = ('name', 'data_ciphers', 'data_ciphers_fallback', 'dco', 'aead_only')
+
+
+class OpenVPNProfileTable(NetBoxTable):
+    name = tables.Column(linkify=True)
+    openvpn_version = columns.ChoiceFieldColumn(verbose_name='Version')
+    tls_profile = tables.Column(linkify=True, verbose_name='TLS Profile')
+    data_channel_profile = tables.Column(linkify=True, verbose_name='Data Channel Profile')
+    client_certificate = columns.ChoiceFieldColumn(verbose_name='Client Certificate')
+    user_authentication = columns.ChoiceFieldColumn(verbose_name='User Authentication')
+    compliance_baseline = tables.Column(linkify=True, verbose_name='Compliance Baseline')
+    status = columns.ChoiceFieldColumn()
+    is_post_quantum = ComputedColumn(verbose_name='Post-Quantum')
+    requires_user_authentication = ComputedColumn(verbose_name='Requires User Auth')
+    user_auth_transport = ComputedColumn(verbose_name='User Auth Transport')
+    compliance_state = columns.ChoiceFieldColumn(verbose_name='Compliance')
+    compliance_findings = FindingsColumn(verbose_name='Compliance Findings')
+    last_evaluated = columns.DateTimeColumn(verbose_name='Last Evaluated')
+    used_by = ComputedColumn(verbose_name='Used By')
+    tags = columns.TagColumn(url_name='plugins:netbox_vpnaas:openvpnprofile_list')
+
+    class Meta(NetBoxTable.Meta):
+        model = OpenVPNProfile
+        fields = (
+            'pk',
+            'id',
+            'name',
+            'openvpn_version',
+            'tls_profile',
+            'data_channel_profile',
+            'client_certificate',
+            'user_authentication',
+            'compliance_baseline',
+            'status',
+            'is_post_quantum',
+            'requires_user_authentication',
+            'user_auth_transport',
+            'compliance_state',
+            'compliance_findings',
+            'last_evaluated',
+            'used_by',
+            'description',
+            'comments',
+            'tags',
+            'created',
+            'last_updated',
+        )
+        default_columns = (
+            'name',
+            'status',
+            'tls_profile',
+            'data_channel_profile',
+            'user_authentication',
+            'compliance_state',
+            'is_post_quantum',
+        )
+
+
+#
+# AAA
+#
+
+
+class AuthenticationTable(NetBoxTable):
+    name = tables.Column(linkify=True)
+    authentication_type = columns.ChoiceFieldColumn(verbose_name='Authentication Type')
+    psk_ref = tables.Column(verbose_name='PSK (Vault URL)')
+    certificate = ComputedColumn(verbose_name='Certificate')
+    ca = ComputedColumn(verbose_name='CA')
+    tags = columns.TagColumn(url_name='plugins:netbox_vpnaas:authentication_list')
+
+    class Meta(NetBoxTable.Meta):
+        model = Authentication
+        fields = (
+            'pk',
+            'id',
+            'name',
+            'authentication_type',
+            'psk_ref',
+            'certificate',
+            'ca',
+            'description',
+            'comments',
+            'tags',
+            'created',
+            'last_updated',
+        )
+        default_columns = ('name', 'authentication_type', 'psk_ref', 'certificate', 'ca')
+
+
+class AuthorizationTable(NetBoxTable):
+    name = tables.Column(linkify=True)
+    cert_dn = tables.Column(verbose_name='Certificate DN REGEX')
+    ocsp = columns.BooleanColumn(verbose_name='OCSP')
+    per_tunnel_rules = columns.BooleanColumn(verbose_name='Per Tunnel RADIUS rules')
+    mobike = columns.BooleanColumn(verbose_name='MOBIKE')
+    tags = columns.TagColumn(url_name='plugins:netbox_vpnaas:authorization_list')
+
+    class Meta(NetBoxTable.Meta):
+        model = Authorization
+        fields = (
+            'pk',
+            'id',
+            'name',
+            'cert_dn',
+            'ocsp',
+            'per_tunnel_rules',
+            'mobike',
+            'description',
+            'comments',
+            'tags',
+            'created',
+            'last_updated',
+        )
+        default_columns = ('name', 'cert_dn', 'ocsp', 'per_tunnel_rules', 'mobike')
+
+
+class AccountingTable(NetBoxTable):
+    name = tables.Column(linkify=True)
+    config_context = tables.Column(linkify=True, verbose_name='Config Context')
+    config_template = tables.Column(linkify=True, verbose_name='Config Template')
+    tags = columns.TagColumn(url_name='plugins:netbox_vpnaas:accounting_list')
+
+    class Meta(NetBoxTable.Meta):
+        model = Accounting
+        fields = (
+            'pk',
+            'id',
+            'name',
+            'rules',
+            'config_context',
+            'config_template',
+            'description',
+            'comments',
+            'tags',
+            'created',
+            'last_updated',
+        )
+        default_columns = ('name', 'config_context', 'config_template', 'description')
+
+
+class AAAProfileTable(NetBoxTable):
+    name = tables.Column(linkify=True)
+    aaa_type = columns.ChoiceFieldColumn(verbose_name='AAA Type')
+    authentications = columns.ManyToManyColumn(linkify_item=True, verbose_name='Authentication')
+    authorizations = columns.ManyToManyColumn(linkify_item=True, verbose_name='Authorization')
+    accounting = tables.Column(linkify=True)
+    tags = columns.TagColumn(url_name='plugins:netbox_vpnaas:aaaprofile_list')
+
+    class Meta(NetBoxTable.Meta):
+        model = AAAProfile
+        fields = (
+            'pk',
+            'id',
+            'name',
+            'aaa_type',
+            'authentications',
+            'authorizations',
+            'accounting',
+            'description',
+            'comments',
+            'tags',
+            'created',
+            'last_updated',
+        )
+        default_columns = ('name', 'aaa_type', 'authentications', 'authorizations', 'accounting')
+
+
+#
+# Connection Profile / Gateway
+#
+
+
+class ConnectionProfileTable(NetBoxTable):
+    name = tables.Column(linkify=True)
+    connection_type = columns.ChoiceFieldColumn(verbose_name='Type')
+    protocol = columns.ChoiceFieldColumn()
+    remote_gateways = columns.ManyToManyColumn(linkify_item=True, verbose_name='Remote Gateway IPs')
+    routing = columns.ChoiceFieldColumn()
+    remote_networks = columns.ManyToManyColumn(linkify_item=True, verbose_name='Remote Networks')
+    gateway_count = ComputedColumn(verbose_name='Gateways')
+    tags = columns.TagColumn(url_name='plugins:netbox_vpnaas:connectionprofile_list')
+
+    class Meta(NetBoxTable.Meta):
+        model = ConnectionProfile
+        fields = (
+            'pk',
+            'id',
+            'name',
+            'connection_type',
+            'protocol',
+            'remote_gateways',
+            'routing',
+            'remote_networks',
+            'gateway_count',
+            'description',
+            'comments',
+            'tags',
+            'created',
+            'last_updated',
+        )
+        default_columns = ('name', 'connection_type', 'protocol', 'remote_networks', 'gateway_count')
+
+
+class VPNGatewayTable(NetBoxTable):
+    name = tables.Column(linkify=True)
+    profile = tables.Column(linkify=True, verbose_name='Connection Profile')
+    endpoint_type = columns.ChoiceFieldColumn(verbose_name='Gateway Type')
+    endpoint = tables.Column(linkify=True, orderable=False, verbose_name='VPN Gateway')
+    platform = tables.Column(linkify=True, orderable=False, verbose_name='Platform')
+    endpoint_interface = tables.Column(linkify=True, orderable=False, verbose_name='Interface')
+    ip_address = tables.Column(linkify=True, verbose_name='IP address')
+    vpn_subnets = columns.ManyToManyColumn(linkify_item=True, verbose_name='Subnets behind gateway')
+    tags = columns.TagColumn(url_name='plugins:netbox_vpnaas:vpngateway_list')
+
+    class Meta(NetBoxTable.Meta):
+        model = VPNGateway
+        fields = (
+            'pk',
+            'id',
+            'name',
+            'profile',
+            'endpoint_type',
+            'endpoint',
+            'platform',
+            'endpoint_interface',
+            'ip_address',
+            'vpn_subnets',
+            'description',
+            'comments',
+            'tags',
+            'created',
+            'last_updated',
+        )
+        default_columns = ('name', 'profile', 'endpoint', 'platform', 'ip_address', 'vpn_subnets')
+
+
+#
+# VPN / VPN Service
+#
+
+
+class VPNTable(NetBoxTable):
+    name = tables.Column(linkify=True)
+    cp = tables.Column(linkify=True, verbose_name='Connection Profile')
+    aaa = tables.Column(linkify=True, verbose_name='AAA Profile')
+    security_profile = SecurityProfileColumn(verbose_name='Security Profile')
+    services = columns.ManyToManyColumn(linkify_item=True, verbose_name='VPN Services')
+    tags = columns.TagColumn(url_name='plugins:netbox_vpnaas:vpn_list')
+
+    class Meta(NetBoxTable.Meta):
+        model = VPN
+        fields = (
+            'pk',
+            'id',
+            'name',
+            'cp',
+            'aaa',
+            'security_profile',
+            'services',
+            'description',
+            'comments',
+            'tags',
+            'created',
+            'last_updated',
+        )
+        default_columns = ('name', 'cp', 'aaa', 'security_profile', 'services')
+
+
+class VPNServiceTable(NetBoxTable):
+    name = tables.Column(linkify=True)
+    vpns = columns.ManyToManyColumn(linkify_item=True, verbose_name='VPNs')
+    config_context = tables.Column(linkify=True, verbose_name='Config Context')
+    config_template = tables.Column(linkify=True, verbose_name='Config Template')
+    tags = columns.TagColumn(url_name='plugins:netbox_vpnaas:vpnservice_list')
+
+    class Meta(NetBoxTable.Meta):
+        model = VPNService
+        fields = (
+            'pk',
+            'id',
+            'name',
+            'vpns',
+            'config_context',
+            'config_template',
+            'description',
+            'comments',
+            'tags',
+            'created',
+            'last_updated',
+        )
+        default_columns = ('name', 'vpns', 'config_context', 'config_template', 'description')

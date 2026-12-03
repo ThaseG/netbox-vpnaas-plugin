@@ -98,3 +98,22 @@ def deprecated_labels(pairs):
             if item and item.status == SecurityStatusChoices.DEPRECATED:
                 labels.append(item.label)
     return labels
+
+
+class M2MValuesMixin:
+    """
+    Lets clean() validate many-to-many fields with the values being saved. NetBox's API serializer passes them as
+    `instance._m2m_values` before full_clean(); the edit forms do the same (forms.M2MValuesFormMixin).
+    """
+
+    def m2m_value(self, name):
+        pending = getattr(self, '_m2m_values', None) or {}
+        if name in pending:
+            return list(pending[name] or [])
+        if not self.pk:
+            return []
+        return list(getattr(self, name).all())
+
+
+def names(objects):
+    return ', '.join(sorted(str(obj) for obj in objects))
